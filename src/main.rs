@@ -20,6 +20,7 @@ mod win {
     pub mod status;
     pub mod sysctl;
     pub mod taskbar;
+    pub mod touch;
     pub mod tracker;
     pub mod trayhost;
     pub mod wifi;

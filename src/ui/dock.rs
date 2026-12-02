@@ -107,6 +107,11 @@ pub struct Dock {
     hide_at: Option<Instant>,
     held: bool,
     drag: Option<Drag>,
+    /// Touch mode: a small handle at the bottom edge opens a hidden Dock.
+    touch: bool,
+    handle: Option<(HWND, Surface)>,
+    /// Finger on the Dock: where and when it came down.
+    press: Option<(f32, f32, Instant)>,
 }
 
 fn metrics(cx: &Ctx) -> Metrics {
@@ -172,12 +177,115 @@ impl Dock {
             hide_at: None,
             held: false,
             drag: None,
+            touch: cx.touch,
+            handle: None,
+            press: None,
         };
         dock.rebuild(cx);
         dock.set_visible(true);
         dock.reserve(cx);
         dock.make_edges();
+        dock.update_handle(cx);
         Ok(dock)
+    }
+
+    /// Touch mode was switched on or off.
+    pub fn set_touch(&mut self, cx: &Ctx) {
+        self.touch = cx.touch;
+        self.update_handle(cx);
+    }
+
+    /// Show the touch handle exactly while there is a hidden Dock to open.
+    fn update_handle(&mut self, cx: &Ctx) {
+        let want = self.touch && self.autohide && self.shown && self.hide.target > 0.5;
+        if !want {
+            if let Some((h, _)) = self.handle.take() {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+            return;
+        }
+        if self.handle.is_some() {
+            return;
+        }
+        let s = cx.s;
+        let (w, h) = ((220.0 * s) as i32, (26.0 * s) as i32);
+        let hwnd = app::create_window(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, None);
+        let x = self.mon.left + (self.mw() - w) / 2;
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, self.mon.bottom - h, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        match Surface::new(&cx.gfx, hwnd, w as u32, h as u32) {
+            Ok(surf) => {
+                let (bw, bh) = (140.0 * s, 6.0 * s);
+                let (bx, by) = ((w as f32 - bw) / 2.0, h as f32 - 11.0 * s);
+                surf.begin(&cx.gfx);
+                cx.gfx.fill_rrect(rect(bx - 1.5 * s, by - 1.5 * s, bw + 3.0 * s, bh + 3.0 * s), bh, rgba(0.0, 0.0, 0.0, 0.4));
+                cx.gfx.fill_rrect(rect(bx, by, bw, bh), bh / 2.0, rgba(1.0, 1.0, 1.0, 0.9));
+                surf.end(&cx.gfx);
+                self.handle = Some((hwnd, surf));
+            }
+            Err(_) => unsafe {
+                let _ = DestroyWindow(hwnd);
+            },
+        }
+    }
+
+    /// Slide a hidden Dock up for a finger; it stays a few seconds.
+    fn touch_open(&mut self) {
+        self.hide.set(0.0);
+        self.hide_at = Some(Instant::now() + std::time::Duration::from_secs(5));
+        self.dirty = true;
+        self.raise();
+    }
+
+    /// Finger or pen. Handling these messages keeps Windows from turning
+    /// them into mouse messages, whose hover logic does not suit a finger.
+    fn on_pointer(&mut self, cx: &mut Ctx, menu: &mut Menu, msg: u32, lp: LPARAM) -> Option<LRESULT> {
+        let x = (lp_x(lp) - self.win_x) as f32;
+        let y = (lp_y(lp) - self.win_y) as f32;
+        match msg {
+            WM_POINTERDOWN => {
+                if self.autohide && self.hide.target > 0.5 {
+                    self.press = None;
+                    self.touch_open();
+                } else {
+                    self.enter(x);
+                    self.press = Some((x, y, Instant::now()));
+                }
+            }
+            WM_POINTERUPDATE => {
+                // Sliding along the Dock magnifies what is under the finger.
+                if self.press.is_some() {
+                    self.enter(x);
+                }
+            }
+            WM_POINTERUP => {
+                if let Some((sx, sy, at)) = self.press.take() {
+                    self.cursor = x;
+                    let lay = self.layout(cx);
+                    self.hover_idx = lay.slots.iter().position(|&(l, w, _)| x >= l && x < l + w).filter(|&i| self.items[i].kind != Kind::Sep);
+                    let moved = (x - sx).hypot(y - sy) > 14.0 * cx.s;
+                    let top = lay.panel.1 - metrics(cx).extra;
+                    if y >= top - 10.0 * cx.s {
+                        if !moved && at.elapsed().as_millis() >= crate::win::touch::HOLD_MS {
+                            self.context_menu(cx, menu);
+                        } else {
+                            self.click(cx);
+                        }
+                    }
+                    self.leave();
+                }
+            }
+            WM_POINTERCAPTURECHANGED => {
+                if self.press.take().is_some() {
+                    self.leave();
+                }
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
     }
 
     /// The display the Dock is on.
@@ -236,6 +344,12 @@ impl Dock {
         self.raise();
         self.lay = Lay::default();
         self.dirty = true;
+        if let Some((h, _)) = self.handle.take() {
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
+        self.update_handle(cx);
     }
 
     /// Put the Dock above other topmost windows (e.g. Launchpad).
@@ -250,6 +364,9 @@ impl Dock {
     pub fn shutdown(&mut self) {
         appbar::unregister(self.glass.hwnd);
         unsafe {
+            if let Some((h, _)) = self.handle.take() {
+                let _ = DestroyWindow(h);
+            }
             for (h, _) in self.edges.drain(..) {
                 let _ = DestroyWindow(h);
             }
@@ -379,6 +496,14 @@ impl Dock {
         }
         self.shown = show;
         self.glass.show(show);
+        if !show {
+            // No frames are drawn while hidden, so the handle must go now.
+            if let Some((h, _)) = self.handle.take() {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
@@ -529,6 +654,19 @@ impl Dock {
                 self.enter((pt.x - self.win_x) as f32);
             }
             return Some(LRESULT(0));
+        }
+        let on_handle = self.handle.as_ref().is_some_and(|h| h.0 == hwnd);
+        if on_handle || hwnd == self.glass.hwnd || hwnd == self.hwnd {
+            if let Some(r) = self.on_pointer(cx, menu, msg, lp) {
+                return Some(r);
+            }
+        }
+        if on_handle {
+            // With the mouse (touch controls set to "always on").
+            if msg == WM_LBUTTONUP {
+                self.touch_open();
+            }
+            return None;
         }
         if hwnd == self.glass.hwnd {
             if msg == WM_MOUSEMOVE && !self.hover {
@@ -824,6 +962,7 @@ impl Dock {
             }
         }
         self.hide.tick(dt);
+        self.update_handle(cx);
         let mut gone = false;
         for it in self.items.iter_mut() {
             it.slide.tick(dt);

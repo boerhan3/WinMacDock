@@ -27,6 +27,7 @@ features = [
     "UI",
     "UI_Composition",
     "UI_Composition_Desktop",
+    "UI_ViewManagement",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
     "Win32_Devices_Bluetooth",

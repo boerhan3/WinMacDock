@@ -35,7 +35,12 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
     - Clock: a calendar.
 - **Launchpad**: starts empty. Click **Add Apps**, then click apps to add or remove them (blue check = in Launchpad), then **Done**. Type to filter; right-click an app to add it to the Dock or remove it from Launchpad. Drag icons to rearrange them (rest at the screen side to change page). Drop an app onto another to make a folder; click a folder to open it, click its name to rename it, and drag an app out of the panel to take it out of the folder.
 - **Spotlight**: a keyboard shortcut that you choose in Settings. Type to search, then Enter to open.
-- **Window buttons**: Windows' own minimize / maximize / close buttons are replaced in place by red, yellow and green buttons, also in apps that draw their own title bar (browsers, Electron apps). Apps that do not report their buttons to Windows keep their own.
+- **Window buttons**: Windows' own minimize / maximize / close buttons are replaced in place by red, yellow and green buttons, also in apps that draw their own title bar (browsers, Electron apps). Office and apps such as Docker Desktop, which do not report their buttons to Windows, are handled too; other apps of that kind keep their own.
+- **Touchscreen**: while you use a finger or pen, extra controls appear (Settings → General → Touch controls: Automatic / Always / Off):
+  - A handle at the bottom edge: tap it to open an auto-hidden Dock. Tap an icon to open it, hold it for its menu, or slide along the Dock to magnify.
+  - Larger, spread-out window buttons.
+  - Search and on-screen keyboard buttons in the menu bar.
+  - Launchpad: flick to change page, hold then release for the menu, hold then move to rearrange, and tap the search field to open the keyboard.
 - **Genie minimize**: every minimized window flows into its Dock icon along an S-shaped curve, whether it is minimized from the Dock, the yellow button, Win+Down or the app itself (Windows' own minimize animation is turned off while WinMacDock runs).
 - **Window previews**: hover a running app in the Dock to see live thumbnails of its windows; click one to switch, or its × to close it.
 - **Power menu** (menu-bar logo): Sleep, Hibernate (when enabled on the PC), Restart…, Shut Down…, Lock Screen and Log Out…; the last three ask first.
@@ -88,7 +93,7 @@ The Dock and Launchpad animate at 60 fps on that machine.
 ## Limitations
 
 - WinMacDock cannot show other apps' own menus (File / Edit / View) in the menu bar, because Windows does not expose them.
-- Apps that do not report their title-bar buttons to Windows keep their own buttons.
+- Apps that do not report their title-bar buttons to Windows keep their own buttons (except Office and apps built like Docker Desktop).
 - When a window minimizes by itself (Win+Down, its own button), the genie uses a picture taken in the background up to a few seconds earlier.
 - With several displays, every display gets the menu bar and live wallpaper. The Dock sits on one display and moves to another when you push the pointer against that display's bottom edge (like macOS). Launchpad and Spotlight open on the main display. A secondary display with a different scale uses the main display's scale.
 - Another program that also hosts tray icons can hold that role first, for example another dock app. In that case WinMacDock leaves it alone and shows no tray icons.

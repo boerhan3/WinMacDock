@@ -1,13 +1,14 @@
 //! Mac-style close / minimize / zoom buttons drawn in place of Windows' own
 //! caption buttons. The native buttons are found by hit-testing the window
 //! (works for classic title bars and for apps that draw their own, such as
-//! browsers and Electron apps), then covered by a small owned window.
+//! browsers and Electron apps), then covered by a small window kept just above it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::Instant;
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::PhysicalToLogicalPointForPerMonitorDPI;
@@ -33,6 +34,27 @@ struct Area {
     y: i32,
     w: i32,
     h: i32,
+    /// Height of the buttons' centre line (0: the usual place).
+    cy: i32,
+}
+
+/// A probe result. Apps often answer differently while they start, so early
+/// results are checked again; "no buttons" is never final.
+struct Probed {
+    area: Option<Area>,
+    at: Instant,
+    tries: u32,
+}
+
+impl Probed {
+    fn due(&self) -> bool {
+        let wait = match (self.tries, self.area) {
+            (0..=2, _) => 2,
+            (_, None) => 30,
+            _ => return false,
+        };
+        self.at.elapsed().as_secs() >= wait
+    }
 }
 
 struct Overlay {
@@ -40,6 +62,7 @@ struct Overlay {
     hwnd: HWND,
     surf: Option<Surface>,
     placed: (i32, i32, i32, i32),
+    cy: i32,
     bg: (f32, f32, f32),
     active: bool,
     hover: bool,
@@ -52,7 +75,7 @@ pub struct Traffic {
     hook: HWINEVENTHOOK,
     hooked: HWND,
     /// Probed button areas per window and size (None: no caption buttons).
-    areas: HashMap<(isize, i32, i32, bool), Option<Area>>,
+    areas: HashMap<(isize, i32, i32, bool), Probed>,
 }
 
 fn frame_bounds(h: HWND) -> Option<RECT> {
@@ -106,7 +129,13 @@ fn probe(h: HWND, s: f32) -> Result<Option<Area>, ()> {
         }
         x -= step;
     }
-    let (Some(left), true) = (left, found_close) else { return Ok(None) };
+    let (Some(mut left), true) = (left, found_close) else { return unreported(h, &r, s) };
+    // Buttons drawn by Windows 11 itself are wider than the areas it reports.
+    if let Some(b) = dwm_buttons(h) {
+        if b.left < left - (12.0 * s) as i32 && b.left > r.right - (220.0 * s) as i32 {
+            left = b.left;
+        }
+    }
     // Height: walk down until the buttons end.
     let probe_x = r.right - (20.0 * s) as i32;
     let mut bottom = y;
@@ -117,7 +146,67 @@ fn probe(h: HWND, s: f32) -> Result<Option<Area>, ()> {
         }
         bottom += step;
     }
-    Ok(Some(Area { x: left - r.left, y: 0, w: r.right - left, h: (bottom - r.top + step).max((24.0 * s) as i32) }))
+    Ok(Some(Area { x: left - r.left, y: 0, w: r.right - left, h: (bottom - r.top + step).max((24.0 * s) as i32), cy: 0 }))
+}
+
+/// Where DWM says the caption buttons are (screen pixels), if it has any.
+fn dwm_buttons(h: HWND) -> Option<RECT> {
+    let (mut b, mut w) = (RECT::default(), RECT::default());
+    unsafe {
+        DwmGetWindowAttribute(h, DWMWA_CAPTION_BUTTON_BOUNDS, &mut b as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).ok()?;
+        GetWindowRect(h, &mut w).ok()?;
+    }
+    (b.right - b.left > 20).then_some(RECT { left: w.left + b.left, top: w.top + b.top, right: w.left + b.right, bottom: w.top + b.bottom })
+}
+
+/// Windows that do not report their buttons, but whose place is known:
+/// Office, and web-based apps that draw the buttons in their own page.
+fn unreported(h: HWND, r: &RECT, s: f32) -> Result<Option<Area>, ()> {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut buf) } as usize;
+    let class = String::from_utf16_lossy(&buf[..n]);
+    let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
+    if style & WS_MINIMIZEBOX.0 == 0 || style & WS_MAXIMIZEBOX.0 == 0 {
+        return Ok(None);
+    }
+    if matches!(class.as_str(), "XLMAIN" | "PPTFrameClass" | "OpusApp" | "rctrl_renwnd32" | "Framework::CFrame") {
+        return Ok(dwm_buttons(h).map(|b| Area { x: b.left - r.left, y: 0, w: r.right - b.left, h: (44.0 * s) as i32, cy: (23.0 * s) as i32 }));
+    }
+    if class != "Chrome_WidgetWin_1" {
+        return Ok(None);
+    }
+    // Along a draggable title bar the three buttons are the one clickable
+    // island near the right end.
+    let step = (3.0 * s).max(2.0) as i32;
+    let y = r.top + (12.0 * s) as i32;
+    let (mut right, mut left) = (None, None);
+    let mut x = r.right - 3;
+    while x > r.left && x > r.right - (190.0 * s) as i32 {
+        match (hit_test(h, x, y).ok_or(())?, right) {
+            (HTCLIENT, None) => right = Some(x),
+            (HTCAPTION, None) if x < r.right - (24.0 * s) as i32 => return Ok(None),
+            (HTCAPTION, None) | (HTCLIENT, Some(_)) => {}
+            (HTCAPTION, Some(_)) => {
+                left = Some(x);
+                break;
+            }
+            _ => return Ok(None),
+        }
+        x -= step;
+    }
+    let (Some(right), Some(left)) = (right, left) else { return Ok(None) };
+    if !((96.0 * s) as i32..=(160.0 * s) as i32).contains(&(right - left)) {
+        return Ok(None);
+    }
+    let mut bottom = y;
+    while bottom < r.top + (80.0 * s) as i32 && hit_test(h, r.right - 4, bottom).ok_or(())? == HTCAPTION {
+        bottom += step;
+    }
+    let h = bottom - r.top;
+    if h < (24.0 * s) as i32 {
+        return Ok(None);
+    }
+    Ok(Some(Area { x: left - r.left, y: 0, w: r.right - left, h, cy: h / 2 }))
 }
 
 /// Title-bar colour next to the buttons, if that spot really shows this window.
@@ -143,21 +232,35 @@ impl Traffic {
         let r = frame_bounds(h)?;
         let zoomed = unsafe { IsZoomed(h).as_bool() };
         let key = (h.0 as isize, r.right - r.left, r.bottom - r.top, zoomed);
-        if let Some(a) = self.areas.get(&key) {
-            return *a;
-        }
+        let (old, tries) = match self.areas.get(&key) {
+            Some(p) if !p.due() => return p.area,
+            Some(p) => (p.area, p.tries + 1),
+            None => (None, 0),
+        };
         let exe = cx.tracker.wins.iter().find(|w| w.hwnd == h).and_then(|w| w.key.exe.clone()).unwrap_or_default();
         let file = exe.rsplit('\\').next().unwrap_or("");
         if cx.cfg.traffic_lights.exclude.iter().any(|x| x.eq_ignore_ascii_case(file)) {
-            self.areas.insert(key, None);
+            self.areas.insert(key, Probed { area: None, at: Instant::now(), tries });
             return None;
         }
         match probe(h, cx.s) {
             Ok(a) => {
-                self.areas.insert(key, a);
+                self.areas.insert(key, Probed { area: a, at: Instant::now(), tries });
                 a
             }
-            Err(()) => None, // busy window: try again next time
+            Err(()) => old, // busy window: try again next time
+        }
+    }
+
+    /// Some window should be looked at again (it may have been starting up).
+    pub fn recheck_due(&self) -> bool {
+        self.areas.values().any(|p| p.due())
+    }
+
+    /// Touch mode changed: the buttons move apart or together.
+    pub fn redraw(&mut self) {
+        for ov in &mut self.overlays {
+            ov.dirty = true;
         }
     }
 
@@ -200,7 +303,7 @@ impl Traffic {
                     // merges the two threads' input queues, which broke Alt+Tab
                     // and switching windows. `restack` keeps it just above instead.
                     let hwnd = app::create_window(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, None);
-                    self.overlays.push(Overlay { target: h, hwnd, surf: None, placed: (0, 0, 0, 0), bg: (0.5, 0.5, 0.5), active: false, hover: false, tracking: false, dirty: true });
+                    self.overlays.push(Overlay { target: h, hwnd, surf: None, placed: (0, 0, 0, 0), cy: 0, bg: (0.5, 0.5, 0.5), active: false, hover: false, tracking: false, dirty: true });
                     self.overlays.len() - 1
                 }
             };
@@ -273,8 +376,13 @@ impl Traffic {
         let s = cx.s;
         let (w, h) = (ov.placed.2 as f32, ov.placed.3 as f32);
         let (x, y) = (lp_x(lp) as f32, lp_y(lp) as f32);
-        let lights = lights(w, h, s);
-        let which = lights.iter().position(|&(cx0, cy0)| (x - cx0).powi(2) + (y - cy0).powi(2) <= (10.0 * s).powi(2));
+        let lights = lights(w, h, s, ov.cy, cx.touch);
+        let which = if cx.touch {
+            // A finger is coarse: each third of the strip is one button.
+            Some([1, 2, 0][((x / w.max(1.0) * 3.0) as usize).min(2)])
+        } else {
+            lights.iter().position(|&(cx0, cy0)| (x - cx0).powi(2) + (y - cy0).powi(2) <= (10.0 * s).powi(2))
+        };
         let target = ov.target;
         match msg {
             WM_MOUSEMOVE => {
@@ -285,7 +393,7 @@ impl Traffic {
                         let _ = TrackMouseEvent(&mut tme);
                     }
                 }
-                let over = x >= lights[0].0 - 12.0 * s && x <= lights[2].0 + 12.0 * s;
+                let over = !cx.touch && x >= lights[0].0 - 12.0 * s && x <= lights[2].0 + 12.0 * s;
                 if over != ov.hover {
                     ov.hover = over;
                     ov.dirty = true;
@@ -354,8 +462,8 @@ impl Traffic {
             cx.gfx.fill_rect(rect(0.0, 0.0, wf, hf), rgba(r, g, b, 1.0));
             const COLORS: [(f32, f32, f32); 3] = [(1.0, 0.37, 0.34), (1.0, 0.74, 0.18), (0.16, 0.78, 0.25)];
             let dark_bg = r * 0.3 + g * 0.59 + b * 0.11 < 0.5;
-            for (i, &(x, y)) in lights(wf, hf, s).iter().enumerate() {
-                let rad = 6.5 * s;
+            for (i, &(x, y)) in lights(wf, hf, s, ov.cy, cx.touch).iter().enumerate() {
+                let rad = if cx.touch { 9.0 * s } else { 6.5 * s };
                 let c = if ov.active || ov.hover {
                     let (cr, cg, cb) = COLORS[i];
                     rgba(cr, cg, cb, 1.0)
@@ -392,8 +500,13 @@ impl Traffic {
 
 /// Centres of the three buttons (close, minimize, zoom), right-aligned in a
 /// strip of `w`×`h`.
-fn lights(w: f32, h: f32, s: f32) -> [(f32, f32); 3] {
-    let y = (h / 2.0).min(16.0 * s);
+/// For touch they spread out to where Windows' own buttons are, in Windows'
+/// order (minimize, zoom, close), so a finger can hit them.
+fn lights(w: f32, h: f32, s: f32, cy: i32, touch: bool) -> [(f32, f32); 3] {
+    let y = if cy > 0 { cy as f32 } else { (h / 2.0).min(16.0 * s) };
+    if touch {
+        return [(w * 5.0 / 6.0, y), (w / 6.0, y), (w / 2.0, y)];
+    }
     let x2 = w - 20.0 * s;
     [(x2 - 40.0 * s, y), (x2 - 20.0 * s, y), (x2, y)]
 }
@@ -407,6 +520,10 @@ fn place(ov: &mut Overlay, a: Area) {
             ov.bg = bg;
             ov.dirty = true;
         }
+    }
+    if ov.cy != a.cy {
+        ov.cy = a.cy;
+        ov.dirty = true;
     }
     unsafe {
         if placed != ov.placed {

@@ -40,6 +40,9 @@ enum Zone {
     Battery,
     Control,
     Clock,
+    /// Touch mode only: Spotlight and the on-screen keyboard.
+    Search,
+    Keyboard,
 }
 
 impl Zone {
@@ -603,6 +606,12 @@ impl MenuBar {
                         self.popover.close(cx);
                         self.tray_notify(i, msg, x as i32);
                     }
+                    Some(Zone::Search) => {
+                        menu.close(cx);
+                        self.popover.close(cx);
+                        cx.cmds.push(Cmd::Spotlight);
+                    }
+                    Some(Zone::Keyboard) => crate::win::touch::toggle_keyboard(),
                     Some(z) => self.open_panel(cx, menu, z),
                     None => {}
                 }
@@ -784,7 +793,17 @@ impl MenuBar {
         highlight(cx, r - iw, r, Zone::Wifi, b.hover);
         cx.gfx.glyph('\u{E701}', 15.0 * s, rect(r - iw, 0.0, iw, h), if self.status.online { fg } else { ink(0.35) });
         b.zones.push((r - iw, r, Zone::Wifi));
-        r -= iw + 4.0 * s;
+        r -= iw;
+
+        if cx.touch {
+            for (zone, glyph) in [(Zone::Search, '\u{E721}'), (Zone::Keyboard, '\u{E765}')] {
+                highlight(cx, r - iw, r, zone, b.hover);
+                cx.gfx.glyph(glyph, 15.0 * s, rect(r - iw, 0.0, iw, h), fg);
+                b.zones.push((r - iw, r, zone));
+                r -= iw;
+            }
+        }
+        r -= 4.0 * s;
 
         // Other apps' tray icons, newest on the left like macOS.
         let tw = 28.0 * s;

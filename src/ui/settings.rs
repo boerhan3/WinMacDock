@@ -410,6 +410,21 @@ fn general(ui: &mut Ui, f: &mut Form) {
     row_label(ui, &g, 1, 44.0, "Animations");
     ui.dim_label("Follow Windows “Animation effects”", 12.5, rect(g.left, g.top + 44.0 * s, g.right - g.left - 14.0 * s, 44.0 * s), 1);
 
+    f.caption(ui, "Touchscreen");
+    let g = f.group(ui, 1, 44.0);
+    let cy = row_label(ui, &g, 0, 44.0, "Touch controls");
+    let cur = match ui.cx.cfg.touch.mode.as_str() {
+        "on" => 1,
+        "off" => 2,
+        _ => 0,
+    };
+    if let Some(i) = ui.segmented(rect(g.right - 284.0 * s, cy - 14.0 * s, 270.0 * s, 28.0 * s), &["Automatic", "Always", "Off"], cur) {
+        ui.cx.cfg.touch.mode = ["auto", "on", "off"][i].into();
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Touch));
+    }
+    f.note(ui, "Adds a Dock handle at the bottom edge, larger window buttons, and search and keyboard");
+    f.note(ui, "buttons in the menu bar. Automatic shows them while you use a finger or pen.");
+
     f.caption(ui, "Advanced");
     let g = f.group(ui, 2, 44.0);
     row_label(ui, &g, 0, 44.0, "Configuration file");
@@ -601,8 +616,8 @@ fn traffic(ui: &mut Ui, f: &mut Form) {
         ui.cx.cfg.traffic_lights.enabled = v;
         ui.cx.cmds.push(Cmd::ConfigChanged(Section::Traffic));
     }
-    f.note(ui, "Red closes, yellow minimizes into the Dock, green zooms. Apps that don't");
-    f.note(ui, "report their buttons to Windows keep their own.");
+    f.note(ui, "Red closes, yellow minimizes into the Dock, green zooms. Some apps that");
+    f.note(ui, "don't report their buttons to Windows keep their own.");
 }
 
 thread_local! {

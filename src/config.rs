@@ -13,6 +13,20 @@ pub struct Config {
     pub traffic_lights: TrafficCfg,
     pub wallpaper: WallpaperCfg,
     pub launchpad: LaunchpadCfg,
+    pub touch: TouchCfg,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct TouchCfg {
+    /// Touch controls: "auto" (while a finger or pen is used), "on" or "off".
+    pub mode: String,
+}
+
+impl Default for TouchCfg {
+    fn default() -> Self {
+        Self { mode: "auto".into() }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -173,6 +187,7 @@ impl Default for Config {
             traffic_lights: TrafficCfg::default(),
             wallpaper: WallpaperCfg::default(),
             launchpad: LaunchpadCfg::default(),
+            touch: TouchCfg::default(),
         }
     }
 }
@@ -257,5 +272,6 @@ pub enum Section {
     Spotlight,
     Traffic,
     Wallpaper,
+    Touch,
     All,
 }

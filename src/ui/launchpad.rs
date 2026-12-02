@@ -80,6 +80,15 @@ struct OpenFolder {
     renaming: bool,
 }
 
+/// A finger on the screen: a tap clicks, a flick turns the page, holding
+/// still opens the menu, and holding then moving drags the icon.
+struct Finger {
+    start: (f32, f32),
+    at: Instant,
+    /// None until it moved; then dragging (true) or flicking (false).
+    dragging: Option<bool>,
+}
+
 pub struct Launchpad {
     glass: Glass,
     pub hwnd: HWND,
@@ -111,6 +120,7 @@ pub struct Launchpad {
     pos: HashMap<Entry, (f32, f32)>,
     fpos: HashMap<usize, (f32, f32)>,
     moving: bool,
+    finger: Option<Finger>,
     /// Blurred wallpaper behind everything (made when Launchpad opens).
     backdrop: Option<ID2D1Bitmap>,
 }
@@ -143,6 +153,7 @@ impl Launchpad {
             pos: HashMap::new(),
             fpos: HashMap::new(),
             moving: false,
+            finger: None,
             backdrop: None,
         }
     }
@@ -699,6 +710,9 @@ impl Launchpad {
                 if let Some(f) = &mut self.folder {
                     f.renaming = true;
                 }
+                if cx.touch {
+                    crate::win::touch::show_keyboard(self.hwnd);
+                }
                 self.dirty = true;
                 return;
             }
@@ -722,6 +736,13 @@ impl Launchpad {
             self.set_adding(cx, on);
             return;
         }
+        if (x - cx.sw as f32 / 2.0).abs() < 131.0 * cx.s && y >= 48.0 * cx.s && y < 86.0 * cx.s {
+            // The search field: typing already goes there.
+            if cx.touch {
+                crate::win::touch::show_keyboard(self.hwnd);
+            }
+            return;
+        }
         match self.hit(cx, x, y) {
             Some(i) => self.launch(cx, i),
             None => {
@@ -739,11 +760,72 @@ impl Launchpad {
         }
     }
 
+    fn on_pointer(&mut self, cx: &mut Ctx, msg: u32, x: f32, y: f32, lp: LPARAM) {
+        let hwnd = self.hwnd;
+        let no = WPARAM(0);
+        if msg == WM_POINTERDOWN {
+            self.finger = Some(Finger { start: (x, y), at: Instant::now(), dragging: None });
+            return;
+        }
+        let Some(f) = &mut self.finger else { return };
+        let (sx, sy) = f.start;
+        let held = f.at.elapsed().as_millis() >= crate::win::touch::HOLD_MS;
+        match msg {
+            WM_POINTERUPDATE => {
+                if f.dragging.is_none() && (x - sx).hypot(y - sy) > 14.0 * cx.s {
+                    f.dragging = Some(held);
+                    if held {
+                        let at = LPARAM(((sy as i32 as u16 as isize) << 16) | sx as i32 as u16 as isize);
+                        self.on_msg(cx, hwnd, WM_LBUTTONDOWN, no, at);
+                    }
+                }
+                if self.finger.as_ref().is_some_and(|f| f.dragging == Some(true)) {
+                    self.on_msg(cx, hwnd, WM_MOUSEMOVE, no, lp);
+                }
+            }
+            WM_POINTERUP => {
+                let dragging = f.dragging;
+                self.finger = None;
+                match dragging {
+                    Some(true) => {
+                        if self.drag.is_some() {
+                            self.end_drag(cx, true);
+                        }
+                        self.press = None;
+                    }
+                    Some(false) => {
+                        if self.folder.is_none() && (x - sx).abs() > 50.0 * cx.s && (x - sx).abs() > (y - sy).abs() {
+                            let cur = self.page.target.round() as i32;
+                            self.set_page(if x < sx { cur + 1 } else { cur - 1 });
+                        }
+                    }
+                    None if held => {
+                        self.on_msg(cx, hwnd, WM_RBUTTONUP, no, lp);
+                    }
+                    None => self.click(cx, x, y),
+                }
+            }
+            _ => {
+                self.finger = None;
+                self.press = None;
+                if self.drag.is_some() {
+                    self.end_drag(cx, true);
+                }
+            }
+        }
+    }
+
     pub fn on_msg(&mut self, cx: &mut Ctx, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         if hwnd != self.hwnd {
             return None;
         }
         match msg {
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
+                // The window covers the main display, so these are client coordinates too.
+                let (x, y) = (lp_x(lp) as f32, lp_y(lp) as f32);
+                self.on_pointer(cx, msg, x, y, lp);
+                Some(LRESULT(0))
+            }
             WM_LBUTTONDOWN => {
                 let (x, y) = (lp_x(lp) as f32, lp_y(lp) as f32);
                 self.press = None;

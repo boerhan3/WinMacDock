@@ -105,6 +105,9 @@ impl Spotlight {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
         }
+        if cx.touch {
+            crate::win::touch::show_keyboard(self.hwnd);
+        }
         self.visible = true;
         self.closing = false;
         if !cx.animate {

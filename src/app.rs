@@ -60,6 +60,8 @@ const TIMER_DISPLAY: usize = 6;
 /// Refreshes the picture of the window in front (for the minimize effect).
 const TIMER_SNAP: usize = 8;
 const TIMER_SNAP_FG: usize = 9;
+/// Notices a switch between mouse and touch.
+const TIMER_TOUCH: usize = 10;
 
 /// Milliseconds since the last keyboard or mouse input.
 fn user_idle_ms() -> u32 {
@@ -124,6 +126,8 @@ pub struct Ctx {
     pub dark: bool,
     /// False when Windows' "Animation effects" setting is off.
     pub animate: bool,
+    /// Touch controls are showing (a finger or pen is in use).
+    pub touch: bool,
     pub tracker: Tracker,
     pub main: HWND,
     pub hinst: HINSTANCE,
@@ -172,6 +176,8 @@ pub struct App {
     pub preview: Preview,
     pub settings: Settings,
     hotkey_ok: bool,
+    /// The display whose bar and Dock are hidden for a fullscreen app.
+    fullscreen: Option<RECT>,
     shellhook_msg: u32,
     taskbar_created_msg: u32,
     last_frame: Instant,
@@ -261,6 +267,7 @@ pub fn run(opts: RunOptions) -> Result<()> {
             sh: GetSystemMetrics(SM_CYSCREEN),
             dark: system_dark(),
             animate: anim::system_animations_enabled(),
+            touch: false,
             tracker: Tracker::new(),
             main,
             hinst,
@@ -303,6 +310,7 @@ pub fn run(opts: RunOptions) -> Result<()> {
             last_frame: Instant::now(),
             idle: true,
             busy: false,
+            fullscreen: None,
             frame_stats: opts.frame_stats.then(Vec::new),
             work_stats: Vec::new(),
         }));
@@ -489,6 +497,7 @@ impl App {
     fn update_visibility(&mut self) {
         // Only the display with the fullscreen app loses its bar / Dock.
         let fs = if self.launchpad.visible { None } else { fullscreen_monitor(&self.cx) };
+        self.fullscreen = fs;
         let show = fs.is_none_or(|m| m != self.dock.monitor());
         self.dock.set_visible(show);
         if show {
@@ -500,11 +509,34 @@ impl App {
         }
     }
 
+    /// Show or hide the touch controls to match the input in use.
+    fn check_touch(&mut self) {
+        let mode = self.cx.cfg.touch.mode.clone();
+        unsafe {
+            // Nothing to watch for on a PC without a touchscreen.
+            let watch = mode == "auto" && crate::win::touch::present();
+            SetTimer(Some(self.cx.main), TIMER_TOUCH, if watch { 600 } else { 30_000 }, None);
+        }
+        let on = crate::win::touch::active(&mode);
+        if on == self.cx.touch {
+            return;
+        }
+        self.cx.touch = on;
+        self.dock.set_touch(&self.cx);
+        if let Some(t) = &mut self.traffic {
+            t.redraw();
+        }
+        if let Some(bar) = &mut self.menubar {
+            bar.status_changed();
+        }
+    }
+
     fn start_timers(&mut self) {
         let main = self.cx.main;
         unsafe {
             let _ = PostMessageW(Some(main), WM_TIMER, WPARAM(TIMER_CLOCK), LPARAM(0));
             SetTimer(Some(main), TIMER_SNAP, 3000, None);
+            SetTimer(Some(main), TIMER_TOUCH, 100, None);
             if self.wallpaper.is_some() {
                 SetTimer(Some(main), TIMER_WALLPAPER, wallpaper::ACTIVE_MS, None);
             }
@@ -579,6 +611,9 @@ impl App {
                     SetTimer(Some(self.cx.main), TIMER_WALLPAPER, wallpaper::ACTIVE_MS, None);
                 }
             }
+        }
+        if all || sec == Section::Touch {
+            self.check_touch();
         }
         self.settings.refresh();
     }
@@ -698,7 +733,19 @@ impl App {
                     minfx::prefetch(self.cx.tracker.fg, &[], self.cx.s);
                 }
             }
+            WM_TIMER if wp.0 == TIMER_TOUCH => self.check_touch(),
             WM_TIMER if wp.0 == TIMER_SNAP => {
+                // Some changes come without any event (closing Task View over
+                // the desktop, an app still starting up), so look again.
+                let fs = if self.launchpad.visible { None } else { fullscreen_monitor(&self.cx) };
+                if fs != self.fullscreen {
+                    self.update_visibility();
+                }
+                if let Some(t) = &mut self.traffic {
+                    if t.recheck_due() {
+                        t.update(&self.cx);
+                    }
+                }
                 // Skipped while the user is busy, so typing never stutters.
                 if self.cx.animate && user_idle_ms() > 1000 {
                     // The window in front, plus other visible windows whose picture is old.
@@ -1038,7 +1085,11 @@ fn fullscreen_monitor(_cx: &Ctx) -> Option<RECT> {
         }
         let mut class = [0u16; 32];
         let n = GetClassNameW(fg, &mut class) as usize;
-        if matches!(String::from_utf16_lossy(&class[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+        let class = String::from_utf16_lossy(&class[..n]);
+        // The shell's own full-screen surfaces (desktop, Task View, Alt+Tab,
+        // Start, search) are not fullscreen apps. Folder windows may be.
+        let shell = tracker::window_pid(fg) == tracker::window_pid(GetShellWindow()) && class != "CabinetWClass";
+        if shell || class == "Windows.UI.Core.CoreWindow" || IsIconic(fg).as_bool() || !IsWindowVisible(fg).as_bool() {
             return None;
         }
         let mut r = RECT::default();

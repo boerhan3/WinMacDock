@@ -344,6 +344,9 @@ impl Popover {
             unsafe {
                 if GetForegroundWindow() != self.hwnd {
                     let _ = SetForegroundWindow(self.hwnd);
+                    if cx.touch {
+                        crate::win::touch::show_keyboard(self.hwnd);
+                    }
                 }
             }
         }
