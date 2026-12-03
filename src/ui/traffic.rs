@@ -257,6 +257,14 @@ impl Traffic {
         self.areas.values().any(|p| p.due())
     }
 
+    /// Windows can reorder windows without any event (undoing "show desktop"
+    /// does), which leaves buttons behind their window.
+    pub fn restack_all(&self) {
+        for ov in &self.overlays {
+            restack(ov);
+        }
+    }
+
     /// Touch mode changed: the buttons move apart or together.
     pub fn redraw(&mut self) {
         for ov in &mut self.overlays {

@@ -62,6 +62,8 @@ const TIMER_SNAP: usize = 8;
 const TIMER_SNAP_FG: usize = 9;
 /// Notices a switch between mouse and touch.
 const TIMER_TOUCH: usize = 10;
+/// Shortly after a change: are the window buttons still above their windows?
+const TIMER_RESTACK: usize = 11;
 
 /// Milliseconds since the last keyboard or mouse input.
 fn user_idle_ms() -> u32 {
@@ -694,6 +696,7 @@ impl App {
             WM_TIMER if wp.0 == TIMER_REFRESH => {
                 unsafe {
                     let _ = KillTimer(Some(self.cx.main), TIMER_REFRESH);
+                    SetTimer(Some(self.cx.main), TIMER_RESTACK, 350, None);
                 }
                 let prev_fg = self.cx.tracker.fg;
                 self.cx.tracker.refresh();
@@ -735,6 +738,14 @@ impl App {
                 }
             }
             WM_TIMER if wp.0 == TIMER_TOUCH => self.check_touch(),
+            WM_TIMER if wp.0 == TIMER_RESTACK => {
+                unsafe {
+                    let _ = KillTimer(Some(self.cx.main), TIMER_RESTACK);
+                }
+                if let Some(t) = &self.traffic {
+                    t.restack_all();
+                }
+            }
             WM_TIMER if wp.0 == TIMER_SNAP => {
                 // Some changes come without any event (closing Task View over
                 // the desktop, an app still starting up), so look again.
@@ -746,6 +757,7 @@ impl App {
                     if t.recheck_due() {
                         t.update(&self.cx);
                     }
+                    t.restack_all();
                 }
                 // Skipped while the user is busy, so typing never stutters.
                 if self.cx.animate && user_idle_ms() > 1000 {

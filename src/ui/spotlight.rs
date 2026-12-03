@@ -106,7 +106,7 @@ impl Spotlight {
             let _ = SetForegroundWindow(self.hwnd);
         }
         if cx.touch {
-            crate::win::touch::show_keyboard(self.hwnd);
+            crate::win::touch::show_keyboard();
         }
         self.visible = true;
         self.closing = false;
@@ -132,6 +132,7 @@ impl Spotlight {
         if !self.visible || self.closing {
             return;
         }
+        crate::win::touch::hide_keyboard();
         self.closing = true;
         self.open.set(0.0);
         if !cx.animate {

@@ -198,6 +198,7 @@ impl Launchpad {
         if !self.visible || self.closing {
             return;
         }
+        crate::win::touch::hide_keyboard();
         self.end_drag(cx, false);
         self.finish_rename(cx);
         self.closing = true;
@@ -711,7 +712,7 @@ impl Launchpad {
                     f.renaming = true;
                 }
                 if cx.touch {
-                    crate::win::touch::show_keyboard(self.hwnd);
+                    crate::win::touch::show_keyboard();
                 }
                 self.dirty = true;
                 return;
@@ -739,7 +740,7 @@ impl Launchpad {
         if (x - cx.sw as f32 / 2.0).abs() < 131.0 * cx.s && y >= 48.0 * cx.s && y < 86.0 * cx.s {
             // The search field: typing already goes there.
             if cx.touch {
-                crate::win::touch::show_keyboard(self.hwnd);
+                crate::win::touch::show_keyboard();
             }
             return;
         }

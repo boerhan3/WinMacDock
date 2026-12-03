@@ -67,6 +67,11 @@ fn poll(main: isize) {
             unsafe {
                 let _ = GetCursorPos(&mut pt);
             }
+            // Typing a password on the on-screen keyboard is not a click elsewhere.
+            if super::touch::on_keyboard(pt) {
+                was_down = down;
+                continue;
+            }
             for (slot, r) in rects.iter().enumerate() {
                 if let Some(r) = r {
                     if !(pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom) {

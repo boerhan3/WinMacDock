@@ -186,6 +186,7 @@ impl Popover {
         if !self.visible || self.closing {
             return;
         }
+        crate::win::touch::hide_keyboard();
         outside::unwatch(outside::SLOT_POPOVER);
         self.last_closed = (self.kind, Instant::now());
         self.closing = true;
@@ -345,7 +346,7 @@ impl Popover {
                 if GetForegroundWindow() != self.hwnd {
                     let _ = SetForegroundWindow(self.hwnd);
                     if cx.touch {
-                        crate::win::touch::show_keyboard(self.hwnd);
+                        crate::win::touch::show_keyboard();
                     }
                 }
             }
