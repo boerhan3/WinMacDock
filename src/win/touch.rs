@@ -84,8 +84,7 @@ fn keyboard(want: Option<bool>) {
                     break;
                 }
             }
-            // Stay until it has happened: when this thread ended right after
-            // asking, the keyboard did not always appear.
+            // Wait for it to happen, to know whether to ask once more.
             for _ in 0..10 {
                 std::thread::sleep(Duration::from_millis(100));
                 if keyboard_open() == want {
