@@ -51,6 +51,8 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
 
 With "Start WinMacDock when you sign in" on, a restart or sign-out leaves the Windows taskbar hidden, so the next sign-in shows WinMacDock instead of the taskbar. Windows still waits a few seconds after sign-in before starting startup apps; **Settings → General → Skip Windows' startup delay** removes that wait (it applies to all of your startup apps).
 
+If a shutdown or restart fails because another app would not close, Windows does not start the apps it already closed again. The installer therefore adds a scheduled task, **WinMacDock Recovery**, that starts WinMacDock after such a failure (not if you had quit it yourself). Uninstalling removes the task.
+
 ## Settings
 
 Open **Settings** from the menu-bar logo (WinMacDock Settings…), from the Dock's right-click menu, or from the Start-menu entry **WinMacDock Settings**. Changes apply immediately.

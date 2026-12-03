@@ -47,9 +47,12 @@ Name: "{autoprograms}\{#AppName} - Restore Windows Taskbar"; Filename: "{app}\{#
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
+; Comes back by itself when a shutdown fails after Windows already closed it.
+Filename: "{app}\{#AppExe}"; Parameters: "--register-recovery"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName} now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{app}\{#AppExe}"; Parameters: "--unregister-recovery"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveRecovery"
 ; Quit the running copy, then make sure the Windows taskbar is back.
 Filename: "{app}\{#AppExe}"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "QuitApp"
 Filename: "{cmd}"; Parameters: "/c timeout /t 2 /nobreak >nul"; Flags: runhidden waituntilterminated; RunOnceId: "WaitQuit"

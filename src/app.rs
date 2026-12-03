@@ -238,6 +238,7 @@ pub fn run(opts: RunOptions) -> Result<()> {
         }
         // First thing: get the Windows taskbar out of sight while we load.
         taskbar::hide();
+        crate::win::recovery::started();
 
         let hinst = hinstance();
         let procs: [(PCWSTR, WNDPROC); 2] = [(CLASS, Some(wndproc)), (settings::CLASS, Some(settings::proc))];
@@ -902,6 +903,7 @@ impl App {
             WM_ENDSESSION => {
                 if wp.0 != 0 {
                     SESSION_ENDING.store(true, Ordering::Relaxed);
+                    crate::win::recovery::session_ending();
                     if !crate::win::autostart::enabled() {
                         taskbar::restore();
                     }

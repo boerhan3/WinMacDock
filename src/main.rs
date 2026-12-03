@@ -17,6 +17,7 @@ mod win {
     pub mod monitors;
     pub mod outside;
     pub mod power;
+    pub mod recovery;
     pub mod status;
     pub mod sysctl;
     pub mod taskbar;
@@ -73,6 +74,18 @@ fn main() {
     // `--restore` puts the Windows taskbar back after a crash or forced kill.
     if has("--restore") {
         win::taskbar::restore();
+        return;
+    }
+    // After a failed shutdown (see `win::recovery`); the other two are for the installer.
+    if has("--resume") {
+        win::recovery::resume();
+        return;
+    }
+    if has("--register-recovery") {
+        std::process::exit(if win::recovery::register() { 0 } else { 1 });
+    }
+    if has("--unregister-recovery") {
+        win::recovery::unregister();
         return;
     }
     // `--launchpad`, `--spotlight`, `--settings`, `--minimize`, `--quit`
