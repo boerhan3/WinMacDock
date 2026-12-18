@@ -28,6 +28,7 @@ use crate::ui::menu::{Anchor, Menu, MenuItem};
 use crate::ui::menubar::MenuBar;
 use crate::ui::minfx::{self, MinFx};
 use crate::ui::preview::Preview;
+use crate::ui::finder::{self, Finder};
 use crate::ui::settings::{self, Extra, Settings, WM_APP_PICKED};
 use crate::ui::spotlight::Spotlight;
 use crate::ui::traffic::{Traffic, WM_APP_TRAFFIC};
@@ -70,6 +71,8 @@ const TIMER_RESERVE: usize = 12;
 use crate::util::user_idle_ms;
 /// A window was moved or resized: it may now cover the Dock's place.
 const WM_APP_MOVED: u32 = WM_APP + 17;
+/// `dwData` of the WM_COPYDATA that carries `--finder <folder>`.
+const COPY_FINDER: usize = 0x464E_4452;
 const HOTKEY_QUIT: i32 = 1;
 const HOTKEY_SPOTLIGHT: i32 = 2;
 const CLASS: PCWSTR = w!("WinMacDockWindow");
@@ -102,6 +105,11 @@ pub enum Cmd {
     ToggleHidden(String),
     /// Show a file in its folder.
     Reveal(String),
+    /// Open the file manager (at a folder; None: bring it forward or open Home).
+    OpenFinder(Option<String>),
+    CloseFinder,
+    /// Something asked of the file manager.
+    Finder(finder::Act),
     /// Lock, sleep, restart… in a menu above a screen point.
     PowerMenu(i32, i32),
     /// Context menu for an installed app at a screen point.
@@ -180,6 +188,8 @@ pub struct App {
     pub minfx: MinFx,
     pub preview: Preview,
     pub settings: Settings,
+    /// The file manager, while its window is open.
+    pub finder: Option<Finder>,
     hotkey_ok: bool,
     /// The display whose bar and Dock are hidden for a fullscreen app.
     fullscreen: Option<RECT>,
@@ -246,7 +256,7 @@ pub fn run(opts: RunOptions) -> Result<()> {
         crate::win::recovery::started();
 
         let hinst = hinstance();
-        let procs: [(PCWSTR, WNDPROC); 2] = [(CLASS, Some(wndproc)), (settings::CLASS, Some(settings::proc))];
+        let procs: [(PCWSTR, WNDPROC); 3] = [(CLASS, Some(wndproc)), (settings::CLASS, Some(settings::proc)), (finder::CLASS, Some(finder::proc))];
         for (class, proc) in procs {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -310,6 +320,7 @@ pub fn run(opts: RunOptions) -> Result<()> {
             minfx,
             preview,
             settings,
+            finder: None,
             hotkey_ok: false,
             shellhook_msg: RegisterWindowMessageW(w!("SHELLHOOK")),
             taskbar_created_msg: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -425,15 +436,42 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
     }
     match msg {
-        WM_MOUSEACTIVATE if !app.is_null() && hwnd == (*app).settings.hwnd => LRESULT(MA_ACTIVATE as isize),
+        WM_MOUSEACTIVATE if !app.is_null() && (hwnd == (*app).settings.hwnd || (*app).finder.as_ref().is_some_and(|f| f.hwnd == hwnd)) => LRESULT(MA_ACTIVATE as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
 
+/// Run `f` on the app from outside its message handling (a window
+/// procedure of its own, a timer). None while the app is busy.
+pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    unsafe {
+        let app = APP.load(Ordering::Acquire);
+        if app.is_null() || (*app).busy {
+            return None;
+        }
+        (*app).busy = true;
+        let r = f(&mut *app);
+        (*app).run_cmds();
+        (*app).busy = false;
+        Some(r)
+    }
+}
+
+/// Draw a frame now if one is due: for the times when a drag or a window
+/// resize runs its own message loop and ours stands still.
+pub fn pump_frame() {
+    with_app(|app| {
+        if app.needs_frame() {
+            app.frame();
+        }
+    });
+}
+
 impl App {
     fn needs_frame(&self) -> bool {
         self.dock.needs_frame()
+            || self.finder.as_ref().is_some_and(|f| f.needs_frame())
             || self.menu.needs_frame()
             || self.launchpad.needs_frame()
             || self.spotlight.needs_frame()
@@ -481,6 +519,9 @@ impl App {
                 hotkey_ok: self.hotkey_ok,
             };
             self.settings.frame(&mut self.cx, &extra);
+        }
+        if let Some(f) = self.finder.as_mut().filter(|f| f.needs_frame()) {
+            f.frame(&mut self.cx);
         }
         self.run_cmds();
         if self.frame_stats.is_some() {
@@ -602,6 +643,7 @@ impl App {
                 Ok(d) => self.dock = d,
                 Err(e) => util::log(&format!("dock: {e}")),
             }
+            self.dock.set_finder_open(self.finder.is_some());
         }
         if all || sec == Section::MenuBar {
             if let Some(bar) = self.menubar.take() {
@@ -672,6 +714,11 @@ impl App {
         }
         if let Some(r) = self.settings.on_msg(&mut self.cx, hwnd, msg, wp, lp) {
             return Some(r);
+        }
+        if let Some(f) = &mut self.finder {
+            if let Some(r) = f.on_msg(&mut self.cx, &mut self.menu, hwnd, msg, wp, lp) {
+                return Some(r);
+            }
         }
         if let Some(r) = self.preview.on_msg(&mut self.cx, hwnd, msg, wp, lp) {
             return Some(r);
@@ -868,6 +915,39 @@ impl App {
                 self.launchpad.trim();
             }
             WM_APP_MOVED => self.dock.check_covered(&self.cx),
+            crate::win::dirlist::WM_APP_DIR => {
+                let listing = *unsafe { Box::from_raw(lp.0 as *mut crate::win::dirlist::Listing) };
+                if let Some(f) = &mut self.finder {
+                    f.listing(&self.cx, listing);
+                }
+            }
+            crate::win::dirlist::WM_APP_DIR_CHANGED => {
+                if let Some(f) = &mut self.finder {
+                    f.dir_changed(&self.cx, wp.0 as u32);
+                }
+            }
+            crate::win::fsops::WM_APP_FSOP => {
+                let done = *unsafe { Box::from_raw(lp.0 as *mut crate::win::fsops::Done) };
+                if let Some(f) = &mut self.finder {
+                    f.op_done(&self.cx, done);
+                }
+            }
+            crate::ui::quicklook::WM_APP_PREVIEW => {
+                let loaded = *unsafe { Box::from_raw(lp.0 as *mut crate::ui::quicklook::Loaded) };
+                if let Some(f) = &mut self.finder {
+                    f.preview_ready(&self.cx, loaded);
+                }
+            }
+            WM_COPYDATA => {
+                let data = unsafe { &*(lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT) };
+                if data.dwData != COPY_FINDER {
+                    return None;
+                }
+                let text = unsafe { std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2) };
+                let dir = String::from_utf16_lossy(text);
+                self.cx.cmds.push(Cmd::OpenFinder((!dir.is_empty()).then_some(dir)));
+                return Some(LRESULT(1));
+            }
             crate::win::weather::WM_APP_WEATHER => self.dock.weather_changed(),
             crate::win::sysinfo::WM_APP_PRIVACY => {
                 if let Some(bar) = &mut self.menubar {
@@ -916,6 +996,11 @@ impl App {
                 match consumer {
                     crate::ui::launchpad::ICON_CONSUMER => self.launchpad.icon_ready(generation, index, bmp),
                     crate::ui::spotlight::ICON_CONSUMER => self.spotlight.icon_ready(generation, index, bmp),
+                    finder::ICON_CONSUMER => {
+                        if let Some(f) = &mut self.finder {
+                            f.icon_ready(generation, index, bmp);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -957,6 +1042,9 @@ impl App {
                     self.dock.theme_changed(&self.cx);
                     self.menu.theme_changed(&self.cx);
                     self.settings.theme_changed(&self.cx);
+                    if let Some(f) = &mut self.finder {
+                        f.theme_changed(&self.cx);
+                    }
                     self.preview.theme_changed(&self.cx);
                     if let Some(bar) = &mut self.menubar {
                         bar.theme_changed(&self.cx);
@@ -977,6 +1065,21 @@ impl App {
             _ => return None,
         }
         Some(LRESULT(0))
+    }
+
+    /// The folder to show in our file manager when `target` is one (and the
+    /// file manager is in use); None for everything else.
+    fn folder_for_finder(&self, target: &str) -> Option<String> {
+        if !self.cx.cfg.finder.enabled {
+            return None;
+        }
+        if target.eq_ignore_ascii_case("shell:RecycleBinFolder") {
+            return Some(crate::win::dirlist::TRASH.into());
+        }
+        // Only what is written as a path is looked up on disk.
+        let b = target.as_bytes();
+        let pathlike = (b.len() > 2 && b[1] == b':') || target.starts_with("\\\\");
+        (pathlike && std::path::Path::new(target).is_dir()).then(|| target.to_string())
     }
 
     fn run_cmds(&mut self) {
@@ -1000,7 +1103,10 @@ impl App {
             Cmd::CloseSettings => self.settings.hide(),
             Cmd::ConfigChanged(sec) => self.apply_config(sec),
             // Always starts the target: for a running app that usually opens a new window.
-            Cmd::Launch(target) => util::shell_open(&target),
+            Cmd::Launch(target) => match self.folder_for_finder(&target) {
+                Some(dir) => self.cx.cmds.push(Cmd::OpenFinder(Some(dir))),
+                None => util::shell_open(&target),
+            },
             Cmd::Open(target) => {
                 // Like macOS: an app that is already running comes forward instead.
                 self.cx.tracker.refresh();
@@ -1074,7 +1180,30 @@ impl App {
             Cmd::ToggleHidden(launch) => self.launchpad.toggle_hidden(&mut self.cx, &launch),
             Cmd::Reveal(path) => {
                 self.launchpad.close(&mut self.cx);
-                util::shell_open_args("explorer.exe", &format!("/select,\"{path}\""));
+                if self.cx.cfg.finder.enabled {
+                    self.finder.get_or_insert_with(|| Finder::new(&mut self.cx, crate::win::dirlist::parent(&path))).reveal(&mut self.cx, &path);
+                    self.dock.set_finder_open(true);
+                } else {
+                    util::shell_open_args("explorer.exe", &format!("/select,\"{path}\""));
+                }
+            }
+            Cmd::OpenFinder(dir) => match (&mut self.finder, dir) {
+                (Some(f), Some(dir)) => f.open(&mut self.cx, &dir),
+                (Some(f), None) => f.front(),
+                (None, dir) => {
+                    self.finder = Some(Finder::new(&mut self.cx, dir));
+                    self.dock.set_finder_open(true);
+                }
+            },
+            // Closing gives the window, its icons and its lists back.
+            Cmd::CloseFinder => {
+                self.finder = None;
+                self.dock.set_finder_open(false);
+            }
+            Cmd::Finder(act) => {
+                if let Some(f) = &mut self.finder {
+                    f.act(&mut self.cx, act);
+                }
             }
             Cmd::PowerMenu(x, y) => {
                 use crate::win::power::Action;
@@ -1168,6 +1297,21 @@ pub fn remote(switch: &str) -> bool {
             }
             _ => false,
         }
+    }
+}
+
+/// `--finder [folder]`: have the running instance open its file manager.
+pub fn remote_finder(dir: &str) -> bool {
+    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+    unsafe {
+        let Ok(h) = FindWindowW(CLASS, MAIN_TITLE) else { return false };
+        if h.is_invalid() {
+            return false;
+        }
+        let _ = AllowSetForegroundWindow(tracker::window_pid(h));
+        let text: Vec<u16> = dir.encode_utf16().collect();
+        let data = COPYDATASTRUCT { dwData: COPY_FINDER, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as *mut _ };
+        SendMessageW(h, WM_COPYDATA, None, Some(LPARAM(&data as *const _ as isize))).0 == 1
     }
 }
 

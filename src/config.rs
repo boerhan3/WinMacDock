@@ -14,6 +14,27 @@ pub struct Config {
     pub wallpaper: WallpaperCfg,
     pub launchpad: LaunchpadCfg,
     pub touch: TouchCfg,
+    pub finder: FinderCfg,
+}
+
+/// The file manager.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct FinderCfg {
+    /// Folders opened from the Dock, Spotlight and Launchpad open in
+    /// WinMacDock's own file manager (off: in Windows' File Explorer).
+    pub enabled: bool,
+    pub icon_view: bool,
+    pub show_hidden: bool,
+    /// "name", "date", "size" or "kind".
+    pub sort: String,
+    pub ascending: bool,
+}
+
+impl Default for FinderCfg {
+    fn default() -> Self {
+        Self { enabled: true, icon_view: false, show_hidden: false, sort: "name".into(), ascending: true }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -223,6 +244,7 @@ impl Default for Config {
             wallpaper: WallpaperCfg::default(),
             launchpad: LaunchpadCfg::default(),
             touch: TouchCfg::default(),
+            finder: FinderCfg::default(),
         }
     }
 }

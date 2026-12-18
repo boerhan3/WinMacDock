@@ -12,6 +12,8 @@ mod win {
     pub mod apps;
     pub mod autostart;
     pub mod desktop;
+    pub mod dirlist;
+    pub mod fsops;
     pub mod glass;
     pub mod icons;
     pub mod monitors;
@@ -36,6 +38,8 @@ mod win {
 mod ui {
     pub mod backdrop;
     pub mod dock;
+    pub mod finder;
+    pub mod quicklook;
     pub mod dockfun;
     pub mod launchpad;
     pub mod menu;
@@ -97,6 +101,14 @@ fn main() {
     }
     // `--launchpad`, `--spotlight`, `--settings`, `--minimize`, `--quit`
     // control an instance that is already running.
+    // `--finder [folder]` opens the file manager.
+    if let Some(i) = args.iter().position(|a| a == "--finder") {
+        let dir = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+        if !app::remote_finder(&dir) {
+            util::log("--finder: WinMacDock is not running");
+        }
+        return;
+    }
     if let Some(switch) = args.iter().find(|a| matches!(a.as_str(), "--launchpad" | "--spotlight" | "--settings" | "--reload" | "--minimize" | "--quit")) {
         if app::remote(switch) || switch != "--settings" {
             return;

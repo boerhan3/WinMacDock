@@ -27,6 +27,8 @@ enum Kind {
     /// The time and the weather.
     Clock,
     Launchpad,
+    /// Our own file manager.
+    Finder,
     App,
     Sep,
     /// A minimized window, shown as a small picture of it.
@@ -168,6 +170,8 @@ pub struct Dock {
     /// Invisible strips along the Dock's edge of the other displays.
     edges: Vec<(HWND, RECT)>,
     shown: bool,
+    /// The file manager's window is open (its tile shows the dot).
+    finder_open: bool,
     autohide: bool,
     /// Intelligent hiding: hide only while a window is in the Dock's place.
     smart: bool,
@@ -265,6 +269,7 @@ impl Dock {
             thick,
             edges: Vec::new(),
             shown: false,
+            finder_open: false,
             autohide: cx.cfg.dock.autohide,
             smart: cx.cfg.dock.smart_hide,
             covered: true,
@@ -551,6 +556,14 @@ impl Dock {
         (m.icon * m.max_scale).ceil() as i32
     }
 
+    pub fn set_finder_open(&mut self, open: bool) {
+        self.finder_open = open;
+        if let Some(it) = self.items.iter_mut().find(|i| i.kind == Kind::Finder) {
+            it.running = open;
+            self.dirty = true;
+        }
+    }
+
     /// Rebuild the item list from the config (pinned apps), then add running apps.
     pub fn rebuild(&mut self, cx: &mut Ctx) {
         let px = Self::icon_px(cx);
@@ -560,6 +573,11 @@ impl Dock {
             self.weather_at = None;
         }
         items.push(Item::fixed(Kind::Launchpad, "Launchpad", None));
+        if cx.cfg.finder.enabled {
+            let mut it = Item::fixed(Kind::Finder, "Finder", None);
+            it.running = self.finder_open;
+            items.push(it);
+        }
         for p in cx.cfg.dock.pinned.clone() {
             let lower = p.to_lowercase();
             let key = if let Some(id) = lower.strip_prefix("shell:appsfolder\\") {
@@ -1055,10 +1073,11 @@ impl Dock {
         let Some(it) = self.items.get_mut(i) else { return };
         match it.kind {
             Kind::Launchpad => cx.cmds.push(Cmd::Launchpad),
+            Kind::Finder => cx.cmds.push(Cmd::OpenFinder(None)),
             Kind::Downloads => self.downloads_menu(cx, menu),
             Kind::Clock => cx.cmds.push(Cmd::Launch("https://www.msn.com/weather/forecast".into())),
             Kind::MinWin => cx.cmds.push(Cmd::Activate(HWND(it.win as *mut _))),
-            Kind::Trash => shell_open("shell:RecycleBinFolder"),
+            Kind::Trash => cx.cmds.push(Cmd::Launch("shell:RecycleBinFolder".into())),
             Kind::Sep => {}
             Kind::App => {
                 // The window list may be a moment old; a closed window can't be activated.
@@ -1118,8 +1137,8 @@ impl Dock {
         if d.active {
             self.cursor = x;
             self.mag.set(1.0);
-            // Apps live between Launchpad and the separator.
-            let first = self.items.iter().position(|it| it.kind == Kind::Launchpad).map_or(0, |i| i + 1);
+            // Apps live between Launchpad (and Finder) and the separator.
+            let first = self.items.iter().rposition(|it| matches!(it.kind, Kind::Launchpad | Kind::Finder)).map_or(0, |i| i + 1);
             let sep = self.items.iter().position(|it| it.kind == Kind::Sep).unwrap_or(self.items.len());
             let center = |lay: &Lay, j: usize| lay.slots.get(j).map(|&(l, w, _)| l + w / 2.0);
             loop {
@@ -1226,6 +1245,16 @@ impl Dock {
                 }
             } else if it.kind == Kind::MinWin {
                 items.push(MenuItem::new("Restore", Cmd::Activate(HWND(it.win as *mut _))));
+            } else if it.kind == Kind::Finder {
+                items.push(MenuItem::new("Open Finder", Cmd::OpenFinder(None)));
+                items.push(MenuItem::new("Home", Cmd::OpenFinder(Some(crate::ui::finder::home()))));
+                if let Some(dir) = recent::downloads_dir() {
+                    items.push(MenuItem::new("Downloads", Cmd::OpenFinder(Some(dir))));
+                }
+                if it.running {
+                    items.push(MenuItem::sep());
+                    items.push(MenuItem::new("Close", Cmd::CloseFinder));
+                }
             } else if it.kind == Kind::Downloads {
                 if let Some(dir) = recent::downloads_dir() {
                     items.push(MenuItem::new("Open Downloads", Cmd::Launch(dir)));
@@ -1333,7 +1362,8 @@ impl Dock {
                         DROPEFFECT_COPY.0
                     }
                     Kind::Trash => {
-                        recycle(d.files);
+                        // To the Recycle Bin, like the Trash on a Mac; it can be put back.
+                        crate::win::fsops::run(cx.main, cx.main, crate::win::fsops::Op::Trash(d.files.clone()));
                         DROPEFFECT_MOVE.0
                     }
                     _ => DROPEFFECT_NONE.0,
@@ -1486,6 +1516,7 @@ impl Dock {
             let r = rect(x, y, size, size);
             match (&it.icon, it.kind) {
                 (_, Kind::Launchpad) => draw_launchpad(cx, x, y, size, a),
+                (_, Kind::Finder) => draw_finder(cx, x, y, size, a),
                 (_, Kind::Clock) => draw_clock(cx, x, y, size, a),
                 (thumb, Kind::MinWin) => {
                     // The window's picture, fitted into the icon's square, with
@@ -1704,6 +1735,19 @@ fn draw_launchpad(cx: &Ctx, x: f32, y: f32, size: f32, a: f32) {
     }
 }
 
+/// Our file manager's glyph: a blue tile with a folder on it.
+fn draw_finder(cx: &Ctx, x: f32, y: f32, size: f32, a: f32) {
+    let inset = size * 0.06;
+    let side = size - inset * 2.0;
+    let tile = rect(x + inset, y + inset, side, side);
+    cx.gfx.gradient_rrect(tile, size * 0.22, &[rgba(0.30, 0.68, 1.0, a), rgba(0.05, 0.42, 0.95, a)]);
+    cx.gfx.stroke_rrect(tile, size * 0.22, 1.0, rgba(1.0, 1.0, 1.0, 0.22 * a));
+    // The folder: a tab behind, the front over it.
+    let (fx, fy, fw, fh) = (x + inset + side * 0.20, y + inset + side * 0.27, side * 0.60, side * 0.46);
+    cx.gfx.fill_rrect(rect(fx, fy, fw * 0.46, fh * 0.5), side * 0.05, rgba(1.0, 1.0, 1.0, 0.75 * a));
+    cx.gfx.fill_rrect(rect(fx, fy + fh * 0.16, fw, fh * 0.84), side * 0.06, rgba(1.0, 1.0, 1.0, 0.96 * a));
+}
+
 impl Drop for Dock {
     fn drop(&mut self) {
         self.shutdown();
@@ -1721,26 +1765,4 @@ fn open_with(launch: &str, files: &[String]) {
     }
     let args = files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ");
     crate::util::shell_open_args(launch, &args);
-}
-
-/// Move files to the Recycle Bin (undoable, like the Trash on a Mac).
-fn recycle(files: Vec<String>) {
-    std::thread::spawn(move || unsafe {
-        use windows::Win32::UI::Shell::*;
-        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-        // A list of paths, each ended by a NUL, with one more NUL at the end.
-        let mut from: Vec<u16> = Vec::new();
-        for f in &files {
-            from.extend(f.encode_utf16());
-            from.push(0);
-        }
-        from.push(0);
-        let mut op = SHFILEOPSTRUCTW {
-            wFunc: FO_DELETE,
-            pFrom: windows::core::PCWSTR(from.as_ptr()),
-            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
-            ..Default::default()
-        };
-        let _ = SHFileOperationW(&mut op);
-    });
 }

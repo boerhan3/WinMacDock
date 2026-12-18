@@ -46,7 +46,8 @@ fn has_files(data: &IDataObject) -> bool {
     unsafe { data.QueryGetData(&hdrop_format()) == S_OK }
 }
 
-fn files(data: &IDataObject) -> Vec<String> {
+/// The files a data object carries (a drag, or the clipboard).
+pub fn files(data: &IDataObject) -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
         let Ok(mut medium) = data.GetData(&hdrop_format()) else { return out };
@@ -63,6 +64,20 @@ fn files(data: &IDataObject) -> Vec<String> {
     out
 }
 
+/// The files of the drag that is over one of our windows right now.
+static DRAGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// What is being dragged over us (empty when nothing is).
+pub fn dragged() -> Vec<String> {
+    DRAGGED.lock().map(|d| d.clone()).unwrap_or_default()
+}
+
+fn set_dragged(files: Vec<String>) {
+    if let Ok(mut d) = DRAGGED.lock() {
+        *d = files;
+    }
+}
+
 impl Target {
     fn ask(&self, what: usize, lp: LPARAM) -> DROPEFFECT {
         unsafe { DROPEFFECT(SendMessageW(self.hwnd, WM_APP_DND, Some(WPARAM(what)), Some(lp)).0 as u32) }
@@ -72,6 +87,7 @@ impl Target {
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let ok = data.as_ref().is_some_and(has_files);
+        set_dragged(if ok { data.as_ref().map(files).unwrap_or_default() } else { Vec::new() });
         unsafe { *effect = if ok { self.ask(DND_OVER, pack(pt.x, pt.y)) } else { DROPEFFECT_NONE } };
         Ok(())
     }
@@ -82,12 +98,14 @@ impl IDropTarget_Impl for Target_Impl {
     }
 
     fn DragLeave(&self) -> Result<()> {
+        set_dragged(Vec::new());
         self.ask(DND_LEAVE, LPARAM(0));
         Ok(())
     }
 
     fn Drop(&self, data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let files = data.as_ref().map(files).unwrap_or_default();
+        set_dragged(Vec::new());
         let result = if files.is_empty() {
             self.ask(DND_LEAVE, LPARAM(0));
             DROPEFFECT_NONE

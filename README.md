@@ -46,6 +46,14 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
       - Control Center: Wi-Fi, Bluetooth and Dark Mode toggles, display brightness, volume, Now Playing controls, Lock Screen and Screenshot.
       - Clock: a calendar.
 - **Launchpad**: the first page shows the apps you **pinned**, then what you used lately (**Recommended**), then **All apps** by name; more pages follow (scroll, arrow keys, Page Up/Down or the dots). Type to search every app; Return opens the highlighted one. Right-click an app to pin or unpin it, add it to the Dock, hide it from All apps or show it in its folder. Drag pinned icons to rearrange them; drop one onto another to make a folder; click a folder to open it, click its name to rename it, and drag an app out of the panel to take it out of the folder. **Show all** lists every pinned app when they do not fit in two rows. Your name (bottom left) opens your account settings; the power button has Lock, Log Out, Sleep, Restart and Shut Down.
+- **Finder**: a light file manager of WinMacDock's own, opened from its Dock icon. It runs inside WinMacDock (no extra program) and gives its memory back when you close it.
+  - Sidebar with your folders, the drives and the Recycle Bin; list view (sort by name, date, size or kind) and icon view; back, forward and a path bar you can click; tabs (`Ctrl+T`, `Ctrl+W`).
+  - Type in the search field to filter the folder on show; type a name in the list to jump to it.
+  - **Quick Look**: Space shows a picture or the start of a text file without opening it; the arrow keys move on to the next file.
+  - Files: new folder (`Ctrl+Shift+N`), rename (`F2`), duplicate (`Ctrl+D`), copy, cut and paste, `Delete` to the Recycle Bin, and `Ctrl+Z` to take the last step back. Windows' own engine does the work, so progress, name clashes and the Recycle Bin behave as in File Explorer.
+  - Drag files onto a folder, a place in the sidebar, the Dock or another program, and drop files from other programs into it. On the same drive a drop moves, onto another drive it copies; hold Ctrl to copy or Shift to move.
+  - In the Recycle Bin: Put Back and Empty.
+  - Folders opened from the Dock (Downloads, Recycle Bin), Spotlight and Launchpad open in Finder. Windows itself is not changed: File Explorer stays the default everywhere else, and one switch in Settings → General sends these back to it.
 - **Spotlight**: a keyboard shortcut that you choose in Settings. Type to search, then Enter to open. It finds:
   - apps;
   - files and folders in your user folder, by name, through the Windows Search index (the same index File Explorer uses; nothing is sent anywhere);
@@ -84,6 +92,7 @@ Settings are stored in `%APPDATA%\WinMacDock\config.toml`. If you edit that file
 | `winmacdock.exe` | start |
 | `--settings` | open Settings (starts WinMacDock if needed) |
 | `--launchpad`, `--spotlight` | open Launchpad / Spotlight |
+| `--finder [folder]` | open Finder, at a folder if you give one |
 | `--reload` | re-read `config.toml` |
 | `--quit` | quit (`Ctrl+Alt+Shift+Q` also works) |
 | `--restore` | bring the Windows taskbar back after a forced kill |
@@ -117,6 +126,7 @@ The Dock and Launchpad animate at 60 fps on that machine.
 - When a window minimizes by itself (Win+Down, its own button), the genie uses a picture taken in the background up to a few seconds earlier.
 - With several displays, every display gets the menu bar and live wallpaper. The Dock sits on one display and moves to another when you push the pointer against that display's bottom edge (like macOS). Launchpad and Spotlight open on the main display. A secondary display with a different scale uses the main display's scale.
 - Another program that also hosts tray icons can hold that role first, for example another dock app. In that case WinMacDock leaves it alone and shows no tray icons.
+- Finder is deliberately small: search looks only in the folder on show, there are no picture thumbnails or column view, and a folder's size is not added up. Network places and phones are reached through File Explorer.
 - WinMacDock uses no Apple artwork. App icons come from Windows.
 
 ## License

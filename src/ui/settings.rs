@@ -410,6 +410,16 @@ fn general(ui: &mut Ui, f: &mut Form) {
     }
     f.note(ui, "Without the delay, all your startup apps (WinMacDock included) launch right away.");
 
+    f.caption(ui, "Files");
+    let g = f.group(ui, 1, 44.0);
+    let mut own = ui.cx.cfg.finder.enabled;
+    if switch_row(ui, &g, 0, "Use WinMacDock's file manager", &mut own) {
+        ui.cx.cfg.finder.enabled = own;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+    }
+    f.note(ui, "Folders opened from the Dock, Spotlight and Launchpad open in Finder, a light file manager");
+    f.note(ui, "built into WinMacDock. Off: they open in Windows' File Explorer. Windows itself is not changed.");
+
     f.caption(ui, "Appearance");
     let g = f.group(ui, 2, 44.0);
     row_label(ui, &g, 0, 44.0, "Light or dark");
