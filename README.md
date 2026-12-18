@@ -25,14 +25,19 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
   - Clicking the app in front minimizes all of its windows (the front one with the genie effect).
   - Shift+click (or right-click → New Window) starts the app again, which opens a new window in most apps.
   - Right-click shows the app's windows, plus Keep in Dock / Remove from Dock and Quit.
-- **Menu bar**: the system menu, the active app's name and a **Window** menu (Minimize, Zoom, Bring All to Front and the list of windows). On the right:
-  - other apps' **tray icons**. Click and right-click are passed through to each app.
-  - Wi-Fi, Sound, Battery, **Control Center** and the clock. Each opens WinMacDock's own panel, not the Windows flyout:
-    - Wi-Fi: on/off, network list and joining a network. A password is entered right in the panel.
-    - Sound: volume, mute and choice of output device.
-    - Battery: charge and power source.
-    - Control Center: Wi-Fi, Bluetooth and Dark Mode toggles, display brightness, volume, Now Playing controls, Lock Screen and Screenshot.
-    - Clock: a calendar.
+- **Menu bar**: the system menu, the active app's name and a **Window** menu (Minimize, Zoom, Bring All to Front and the list of windows).
+  - The logo menu has **About This PC** (Windows version, processor, memory, graphics, display and storage), your **recent apps**, and **Force Quit…**, which lists open apps, marks the ones that stopped responding and ends the one you pick after asking first.
+  - Optional **system monitor**: CPU, memory and network speed (Settings → Menu bar). Click it for Task Manager.
+  - An orange dot while an app uses the **microphone** and a green dot for the **camera**, like macOS; hover it to see which app.
+  - The **keyboard language** when more than one is installed; click it to switch.
+  - On the right:
+    - other apps' **tray icons**. Click and right-click are passed through to each app.
+    - Wi-Fi, Sound, Battery, **Control Center** and the clock. Each opens WinMacDock's own panel, not the Windows flyout:
+      - Wi-Fi: on/off, network list and joining a network. A password is entered right in the panel.
+      - Sound: volume, mute and choice of output device.
+      - Battery: charge and power source.
+      - Control Center: Wi-Fi, Bluetooth and Dark Mode toggles, display brightness, volume, Now Playing controls, Lock Screen and Screenshot.
+      - Clock: a calendar.
 - **Launchpad**: starts empty. Click **Add Apps**, then click apps to add or remove them (blue check = in Launchpad), then **Done**. Type to filter; right-click an app to add it to the Dock or remove it from Launchpad. Drag icons to rearrange them (rest at the screen side to change page). Drop an app onto another to make a folder; click a folder to open it, click its name to rename it, and drag an app out of the panel to take it out of the folder.
 - **Spotlight**: a keyboard shortcut that you choose in Settings. Type to search, then Enter to open.
 - **Window buttons**: Windows' own minimize / maximize / close buttons are replaced in place by red, yellow and green buttons, also in apps that draw their own title bar (browsers, Electron apps). Office and apps such as Docker Desktop, which do not report their buttons to Windows, are handled too; other apps of that kind keep their own.

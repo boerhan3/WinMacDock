@@ -19,6 +19,7 @@ mod win {
     pub mod power;
     pub mod recovery;
     pub mod status;
+    pub mod sysinfo;
     pub mod sysctl;
     pub mod taskbar;
     pub mod touch;

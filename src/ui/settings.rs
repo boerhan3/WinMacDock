@@ -524,7 +524,7 @@ fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D
 
 fn menubar(ui: &mut Ui, f: &mut Form, extra: &Extra) {
     let s = ui.s();
-    let g = f.group(ui, 4, 44.0);
+    let g = f.group(ui, 7, 44.0);
     let mut v = ui.cx.cfg.menubar.enabled;
     if switch_row(ui, &g, 0, "Show the menu bar", &mut v) {
         ui.cx.cfg.menubar.enabled = v;
@@ -545,6 +545,21 @@ fn menubar(ui: &mut Ui, f: &mut Form, extra: &Extra) {
         ui.cx.cfg.menubar.battery_percent = v;
         // Only a redraw is needed.
         ui.cx.cmds.push(Cmd::ConfigChanged(Section::TrayFilter));
+    }
+    let mut v = ui.cx.cfg.menubar.system_monitor;
+    if switch_row(ui, &g, 4, "Show CPU, memory and network speed", &mut v) {
+        ui.cx.cfg.menubar.system_monitor = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::MenuBar));
+    }
+    let mut v = ui.cx.cfg.menubar.privacy_dots;
+    if switch_row(ui, &g, 5, "Show when the microphone or camera is in use", &mut v) {
+        ui.cx.cfg.menubar.privacy_dots = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::MenuBar));
+    }
+    let mut v = ui.cx.cfg.menubar.input_language;
+    if switch_row(ui, &g, 6, "Show the keyboard language", &mut v) {
+        ui.cx.cfg.menubar.input_language = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::MenuBar));
     }
 
     if ui.cx.cfg.menubar.tray_icons {

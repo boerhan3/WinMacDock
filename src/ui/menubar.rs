@@ -14,12 +14,13 @@ use crate::app::{self, Cmd, Ctx};
 use crate::render::anim::{lerp, Spring};
 use crate::render::gfx::Surface;
 use crate::ui::menu::{Anchor, Menu, MenuItem};
-use crate::ui::popover::{Kind, Popover, SysState};
+use crate::ui::popover::{FqApp, Kind, Popover, SysState};
 use crate::ui::tooltip::Tooltip;
 use crate::util::{lp_x, rect, rgba, WM_MOUSELEAVE};
 use crate::win::glass::Glass;
 use crate::win::status::{self, Status};
 use crate::win::sysctl::SysEvent;
+use crate::win::sysinfo::{self, Load, Meter};
 use crate::win::trayhost::{self, TrayMsg, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP};
 use crate::win::tracker::{self, window_pid};
 use crate::win::{appbar, icons};
@@ -28,6 +29,10 @@ const TAG_LOGO: u32 = 10;
 const TAG_APP: u32 = 11;
 const TAG_WINDOW: u32 = 12;
 const TIP_TIMER: usize = 7;
+/// Refreshes the system monitor and the keyboard language.
+const STATUS_TIMER: usize = 9;
+/// How many recently used apps the logo menu lists.
+const RECENT_MAX: usize = 5;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Zone {
@@ -43,6 +48,12 @@ enum Zone {
     /// Touch mode only: Spotlight and the on-screen keyboard.
     Search,
     Keyboard,
+    /// CPU, memory and network speed.
+    Monitor,
+    /// Dots while the microphone or camera is in use.
+    Privacy,
+    /// Keyboard language.
+    Lang,
 }
 
 impl Zone {
@@ -158,6 +169,18 @@ pub struct MenuBar {
     dirty: bool,
     /// Last time the reserved space had to be claimed again.
     reserved_at: Option<std::time::Instant>,
+    meter: Meter,
+    load: Option<Load>,
+    /// Apps using the microphone / camera right now.
+    mic: Vec<String>,
+    cam: Vec<String>,
+    lang: Option<String>,
+    /// Launch targets of recently used apps, newest first.
+    recent: Vec<String>,
+}
+
+fn recent_path() -> std::path::PathBuf {
+    crate::util::data_dir().join("recent-apps.txt")
 }
 
 fn bar_tint(dark: bool) -> u32 {
@@ -195,7 +218,20 @@ impl MenuBar {
             clock: String::new(),
             dirty: true,
             reserved_at: None,
+            meter: Meter::default(),
+            load: None,
+            mic: Vec::new(),
+            cam: Vec::new(),
+            lang: None,
+            recent: std::fs::read_to_string(recent_path()).map(|t| t.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default(),
         };
+        if cx.cfg.menubar.privacy_dots {
+            sysinfo::watch_privacy(cx.main);
+            bar.privacy_changed();
+        }
+        if cx.cfg.menubar.system_monitor || cx.cfg.menubar.input_language {
+            bar.tick_status(cx);
+        }
         bar.update_app(cx);
         bar.fade.snap(1.0);
         bar.set_visible(None);
@@ -271,11 +307,104 @@ impl MenuBar {
         self.dirty = true;
     }
 
+    /// An app started or stopped using the microphone or camera.
+    pub fn privacy_changed(&mut self) {
+        let (mic, cam) = sysinfo::in_use();
+        if mic != self.mic || cam != self.cam {
+            self.mic = mic;
+            self.cam = cam;
+            self.dirty = true;
+        }
+    }
+
+    /// Every 2 seconds: system load and keyboard language.
+    fn tick_status(&mut self, cx: &Ctx) {
+        let m = &cx.cfg.menubar;
+        if m.system_monitor {
+            // The first sample only sets the starting point.
+            if let Some(l) = self.meter.sample() {
+                self.load = Some(l);
+            }
+            self.dirty = true;
+        }
+        if m.input_language {
+            let lang = sysinfo::input_language(cx.tracker.fg);
+            if lang != self.lang {
+                self.lang = lang;
+                self.dirty = true;
+            }
+        }
+        if m.system_monitor || m.input_language {
+            unsafe {
+                SetTimer(Some(self.bars[0].hwnd), STATUS_TIMER, 2000, None);
+            }
+        }
+    }
+
+    /// Remember the app in front for "Recent Apps" in the logo menu.
+    fn note_recent(&mut self, target: &str) {
+        if target.is_empty() || self.recent.first().is_some_and(|t| t == target) {
+            return;
+        }
+        self.recent.retain(|t| t != target);
+        self.recent.insert(0, target.to_string());
+        self.recent.truncate(RECENT_MAX + 1);
+        let _ = std::fs::write(recent_path(), self.recent.join("\n"));
+    }
+
+    /// Open About This PC or Force Quit in the middle of the screen, like a dialog.
+    pub fn open_dialog(&mut self, cx: &mut Ctx, kind: Kind) {
+        match kind {
+            Kind::About => {
+                let mut about = sysinfo::about((cx.sw, cx.sh), cx.s);
+                about.1.push(("WinMacDock".into(), env!("CARGO_PKG_VERSION").into()));
+                self.popover.about = about;
+            }
+            Kind::ForceQuit => self.popover.force = self.force_quit_list(cx),
+            _ => {}
+        }
+        let (bx, by, bw) = (self.bar().x, self.bar().y, self.bar().w);
+        let w = (Popover::width(kind) * cx.s) as i32;
+        self.popover.show(cx, kind, bx + (bw + w) / 2, by + self.h + (80.0 * cx.s) as i32);
+        self.dirty = true;
+    }
+
+    /// Running apps with their processes. The Windows shell (desktop, folders)
+    /// is left out: ending it would take the desktop with it.
+    fn force_quit_list(&mut self, cx: &Ctx) -> Vec<FqApp> {
+        let shell = window_pid(unsafe { GetShellWindow() });
+        let mut apps: Vec<(tracker::AppKey, FqApp)> = Vec::new();
+        for w in &cx.tracker.wins {
+            let pid = sysinfo::app_pid(w.hwnd);
+            if pid == 0 || pid == shell {
+                continue;
+            }
+            let hung = sysinfo::is_hung(w.hwnd);
+            match apps.iter_mut().find(|(k, _)| k.matches(&w.key)) {
+                Some((_, a)) => {
+                    if !a.pids.contains(&pid) {
+                        a.pids.push(pid);
+                    }
+                    a.hung |= hung;
+                }
+                None => {
+                    let target = w.key.launch_target();
+                    let name = self.names.entry(target.clone()).or_insert_with(|| icons::display_name(&target)).clone();
+                    apps.push((w.key.clone(), FqApp { name, pids: vec![pid], hung }));
+                }
+            }
+        }
+        let mut list: Vec<FqApp> = apps.into_iter().map(|(_, a)| a).collect();
+        list.sort_by_key(|a| a.name.to_lowercase());
+        list
+    }
+
     /// Follow the foreground app.
     pub fn update_app(&mut self, cx: &Ctx) {
         let name = match cx.tracker.fg_key() {
             Some(key) => {
                 let target = key.launch_target();
+                self.note_recent(&target);
                 self.names.entry(target.clone()).or_insert_with(|| icons::display_name(&target)).clone()
             }
             None => "Desktop".to_string(),
@@ -397,8 +526,30 @@ impl MenuBar {
 
     /// Hovering a tray icon long enough: show its tooltip, or let the app
     /// show its own popup when it asked to (version 4 without NIF_SHOWTIP).
-    fn start_tip(&mut self, cx: &mut Ctx, i: usize) {
-        let Some((x0, x1)) = self.zone_span(Zone::Tray(i)) else { return };
+    fn start_tip(&mut self, cx: &mut Ctx, zone: Zone) {
+        let Some((x0, x1)) = self.zone_span(zone) else { return };
+        let (bx, by) = (self.bar().x, self.bar().y);
+        let at = (bx + ((x0 + x1) / 2.0) as i32, by + self.h + (6.0 * cx.s) as i32);
+        let tip = match zone {
+            Zone::Privacy => {
+                let mut parts = Vec::new();
+                if !self.mic.is_empty() {
+                    parts.push(format!("Microphone: {}", self.mic.join(", ")));
+                }
+                if !self.cam.is_empty() {
+                    parts.push(format!("Camera: {}", self.cam.join(", ")));
+                }
+                Some(parts.join("  ·  "))
+            }
+            Zone::Monitor => Some("Open Task Manager".into()),
+            Zone::Lang => Some("Keyboard language (click to switch)".into()),
+            _ => None,
+        };
+        if let Some(tip) = tip {
+            self.tooltip.show(cx, &tip, at.0, at.1);
+            return;
+        }
+        let Zone::Tray(i) = zone else { return };
         let Some(t) = self.tray.get(i) else { return };
         let cxp = ((x0 + x1) / 2.0) as i32;
         if t.version >= 4 && !t.showtip {
@@ -443,15 +594,30 @@ impl MenuBar {
             Zone::Logo => {
                 use crate::win::power::Action;
                 let mut items = vec![
-                MenuItem::disabled(concat!("WinMacDock ", env!("CARGO_PKG_VERSION"))),
-                MenuItem::sep(),
-                MenuItem::new("System Settings…", Cmd::Launch("ms-settings:".into())),
-                MenuItem::new("App Store…", Cmd::Launch("ms-windows-store:".into())),
-                MenuItem::sep(),
-                MenuItem::new("WinMacDock Settings…", Cmd::OpenSettings),
-                MenuItem::sep(),
-                MenuItem::new("Sleep", Cmd::Power(Action::Sleep)),
+                    MenuItem::new("About This PC", Cmd::AboutPc),
+                    MenuItem::sep(),
+                    MenuItem::new("System Settings…", Cmd::Launch("ms-settings:".into())),
+                    MenuItem::new("App Store…", Cmd::Launch("ms-windows-store:".into())),
+                    MenuItem::sep(),
                 ];
+                // Recently used apps, not counting the one in front.
+                let current = fg_key.as_ref().map(|k| k.launch_target()).unwrap_or_default();
+                let recent: Vec<String> = self.recent.iter().filter(|t| **t != current).take(RECENT_MAX).cloned().collect();
+                if !recent.is_empty() {
+                    items.push(MenuItem::disabled("Recent Apps"));
+                    for t in recent {
+                        let name = self.names.entry(t.clone()).or_insert_with(|| icons::display_name(&t)).clone();
+                        items.push(MenuItem::new(&format!("    {name}"), Cmd::Open(t)));
+                    }
+                    items.push(MenuItem::sep());
+                }
+                items.extend([
+                    MenuItem::new("Force Quit…", Cmd::ForceQuit),
+                    MenuItem::sep(),
+                    MenuItem::new("WinMacDock Settings…", Cmd::OpenSettings),
+                    MenuItem::sep(),
+                    MenuItem::new("Sleep", Cmd::Power(Action::Sleep)),
+                ]);
                 if crate::win::power::can_hibernate() {
                     items.push(MenuItem::new("Hibernate", Cmd::Power(Action::Hibernate)));
                 }
@@ -549,7 +715,7 @@ impl MenuBar {
                 let zone = self.zone_at(x);
                 if zone != self.bars[bi].hover {
                     self.end_tip();
-                    if let Some(Zone::Tray(_)) = zone {
+                    if let Some(Zone::Tray(_) | Zone::Privacy | Zone::Monitor | Zone::Lang) = zone {
                         unsafe {
                             SetTimer(Some(hwnd), TIP_TIMER, 550, None);
                         }
@@ -573,9 +739,13 @@ impl MenuBar {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIP_TIMER);
                 }
-                if let (true, Some(Zone::Tray(i))) = (bi == self.cur, self.bars[bi].hover) {
-                    self.start_tip(cx, i);
+                if let (true, Some(z)) = (bi == self.cur, self.bars[bi].hover) {
+                    self.start_tip(cx, z);
                 }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == STATUS_TIMER => {
+                self.tick_status(cx);
                 Some(LRESULT(0))
             }
             WM_MOUSELEAVE => {
@@ -612,6 +782,23 @@ impl MenuBar {
                         cx.cmds.push(Cmd::Spotlight);
                     }
                     Some(Zone::Keyboard) => crate::win::touch::toggle_keyboard(),
+                    Some(Zone::Monitor) => {
+                        self.end_tip();
+                        cx.cmds.push(Cmd::Launch("taskmgr.exe".into()));
+                    }
+                    Some(Zone::Privacy) => {
+                        self.end_tip();
+                        let page = if self.cam.is_empty() { "ms-settings:privacy-microphone" } else { "ms-settings:privacy-webcam" };
+                        cx.cmds.push(Cmd::Launch(page.into()));
+                    }
+                    Some(Zone::Lang) => {
+                        self.end_tip();
+                        sysinfo::next_input_language(cx.tracker.fg);
+                        // Read it back once the app has switched.
+                        unsafe {
+                            SetTimer(Some(self.bars[0].hwnd), STATUS_TIMER, 250, None);
+                        }
+                    }
                     Some(z) => self.open_panel(cx, menu, z),
                     None => {}
                 }
@@ -794,6 +981,52 @@ impl MenuBar {
         cx.gfx.glyph('\u{E701}', 15.0 * s, rect(r - iw, 0.0, iw, h), if self.status.online { fg } else { ink(0.35) });
         b.zones.push((r - iw, r, Zone::Wifi));
         r -= iw;
+
+        if let (true, Some(lang)) = (cx.cfg.menubar.input_language, &self.lang) {
+            let tw = cx.gfx.text_width(lang, 10.5 * s, 600) + 10.0 * s;
+            let zw = tw + 14.0 * s;
+            highlight(cx, r - zw, r, Zone::Lang, b.hover);
+            let bx = r - zw / 2.0 - tw / 2.0;
+            cx.gfx.stroke_rrect(rect(bx, h / 2.0 - 8.0 * s, tw, 16.0 * s), 4.0 * s, 1.1 * s, fg);
+            cx.gfx.text(lang, 10.5 * s, 600, rect(bx, 0.0, tw, h), 0, fg);
+            b.zones.push((r - zw, r, Zone::Lang));
+            r -= zw;
+        }
+
+        if cx.cfg.menubar.privacy_dots && !(self.mic.is_empty() && self.cam.is_empty()) {
+            // Like macOS: orange while the microphone records, green for the camera.
+            let mut dots = Vec::new();
+            if !self.cam.is_empty() {
+                dots.push(rgba(0.20, 0.80, 0.30, 1.0));
+            }
+            if !self.mic.is_empty() {
+                dots.push(rgba(1.0, 0.58, 0.0, 1.0));
+            }
+            let zw = 12.0 * s + dots.len() as f32 * 10.0 * s;
+            highlight(cx, r - zw, r, Zone::Privacy, b.hover);
+            for (i, c) in dots.iter().enumerate() {
+                cx.gfx.fill_circle(r - 6.0 * s - 5.0 * s - i as f32 * 10.0 * s, h / 2.0, 3.6 * s, *c);
+            }
+            b.zones.push((r - zw, r, Zone::Privacy));
+            r -= zw;
+        }
+
+        if cx.cfg.menubar.system_monitor {
+            // Fixed width (from the widest likely text) so the bar does not jitter.
+            let size = 9.5 * s;
+            let col = cx.gfx.text_width("CPU 100%  MEM 100%", size, 500).max(cx.gfx.text_width("↓ 88.8 MB/s  ↑ 88.8 MB/s", size, 500));
+            let zw = col + 16.0 * s;
+            highlight(cx, r - zw, r, Zone::Monitor, b.hover);
+            let (top, bottom) = match &self.load {
+                Some(l) => (format!("CPU {:.0}%  MEM {}%", l.cpu, l.mem), format!("↓ {}  ↑ {}", sysinfo::rate(l.down), sysinfo::rate(l.up))),
+                None => ("CPU –  MEM –".to_string(), "↓ –  ↑ –".to_string()),
+            };
+            let x0 = r - zw + 8.0 * s;
+            cx.gfx.text(&top, size, 500, rect(x0, 2.0 * s, col, h / 2.0 - 1.0 * s), -1, fg);
+            cx.gfx.text(&bottom, size, 500, rect(x0, h / 2.0 - 1.0 * s, col, h / 2.0 - 1.0 * s), -1, ink(0.7));
+            b.zones.push((r - zw, r, Zone::Monitor));
+            r -= zw;
+        }
 
         if cx.touch {
             for (zone, glyph) in [(Zone::Search, '\u{E721}'), (Zone::Keyboard, '\u{E765}')] {

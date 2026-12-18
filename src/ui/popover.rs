@@ -1,5 +1,6 @@
 //! Menu-bar panels drawn by us instead of opening Windows' own flyouts:
-//! Control Center, Wi-Fi, Bluetooth, Sound, Battery and the calendar.
+//! Control Center, Wi-Fi, Bluetooth, Sound, Battery and the calendar, plus
+//! About This PC and Force Quit.
 
 use std::time::Instant;
 
@@ -27,6 +28,15 @@ pub enum Kind {
     Sound,
     Battery,
     Calendar,
+    About,
+    ForceQuit,
+}
+
+/// An app in the Force Quit list.
+pub struct FqApp {
+    pub name: String,
+    pub pids: Vec<u32>,
+    pub hung: bool,
 }
 
 /// Live system state the panels show; updated from background results.
@@ -115,6 +125,14 @@ pub struct Popover {
     password: Option<(WifiNet, String)>,
     month_offset: i32,
     last_closed: (Option<Kind>, Instant),
+    /// About This PC: the PC's name and (label, value) rows. Set before `show`.
+    pub about: (String, Vec<(String, String)>),
+    /// Force Quit: running apps (set before `show`), the selected one,
+    /// whether we are asking to confirm, and whether the last attempt failed.
+    pub force: Vec<FqApp>,
+    fq_sel: Option<usize>,
+    fq_confirm: bool,
+    fq_failed: bool,
 }
 
 fn tint(dark: bool) -> u32 {
@@ -141,6 +159,11 @@ impl Popover {
             password: None,
             month_offset: 0,
             last_closed: (None, Instant::now()),
+            about: (String::new(), Vec::new()),
+            force: Vec::new(),
+            fq_sel: None,
+            fq_confirm: false,
+            fq_failed: false,
         }
     }
 
@@ -165,8 +188,11 @@ impl Popover {
                 cx.sys.send(Job::Bluetooth);
             }
             Kind::Sound => cx.sys.send(Job::AudioDevices),
-            Kind::Battery | Kind::Calendar => {}
+            Kind::Battery | Kind::Calendar | Kind::About | Kind::ForceQuit => {}
         }
+        self.fq_sel = None;
+        self.fq_confirm = false;
+        self.fq_failed = false;
         self.kind = Some(kind);
         self.anchor_right = right;
         self.top = top;
@@ -272,12 +298,14 @@ impl Popover {
         self.visible && (self.dirty || self.open.active() || self.inp.dragging())
     }
 
-    fn width(kind: Kind) -> f32 {
+    pub fn width(kind: Kind) -> f32 {
         match kind {
             Kind::Control => 320.0,
             Kind::Wifi | Kind::Bluetooth | Kind::Sound => 300.0,
             Kind::Battery => 260.0,
             Kind::Calendar => 280.0,
+            Kind::About => 380.0,
+            Kind::ForceQuit => 340.0,
         }
     }
 
@@ -333,6 +361,11 @@ impl Popover {
                 Kind::Sound => draw_sound(&mut ui, st, sys, w as f32, &mut close),
                 Kind::Battery => draw_battery(&mut ui, st, w as f32, &mut close),
                 Kind::Calendar => draw_calendar(&mut ui, w as f32, &mut self.month_offset, &mut close),
+                Kind::About => draw_about(&mut ui, &self.about, w as f32, &mut close),
+                Kind::ForceQuit => {
+                    let mut fq = ForceQuit { apps: &mut self.force, sel: &mut self.fq_sel, confirm: &mut self.fq_confirm, failed: &mut self.fq_failed };
+                    draw_force_quit(&mut ui, &mut fq, w as f32, &mut close)
+                }
             }
             ui.inp.end_frame();
         }
@@ -405,6 +438,12 @@ impl Popover {
             Kind::Sound => 12.0 + 32.0 + 40.0 + 24.0 + sys.devices.len().max(1) as f32 * 30.0 + 10.0 + 30.0 + 8.0,
             Kind::Battery => 12.0 + 32.0 + 24.0 + 24.0 + 10.0 + 30.0 + 8.0,
             Kind::Calendar => 12.0 + 34.0 + 22.0 + 6.0 * 32.0 + 10.0 + 30.0 + 30.0 + 8.0,
+            Kind::About => 16.0 + 56.0 + 12.0 + 26.0 + 12.0 + self.about.1.len() as f32 * 24.0 + 10.0 + 30.0 + 8.0,
+            Kind::ForceQuit => {
+                let rows = self.force.len().clamp(1, FQ_MAX) as f32;
+                let tail = if self.fq_confirm { 44.0 + 40.0 } else { 40.0 };
+                12.0 + 32.0 + 24.0 + rows * 30.0 + 10.0 + if self.fq_failed { 22.0 } else { 0.0 } + tail + 10.0
+            }
         }
     }
 }
@@ -810,6 +849,104 @@ fn draw_sound(ui: &mut Ui, st: &mut Status, sys: &mut SysState, w: f32, close: &
     if footer(ui, w, y, "Sound Settings…") {
         ui.cx.cmds.push(Cmd::Launch("ms-settings:sound".into()));
         *close = true;
+    }
+}
+
+// ------------------------------------------------------------ About This PC
+
+fn draw_about(ui: &mut Ui, about: &(String, Vec<(String, String)>), w: f32, close: &mut bool) {
+    let s = ui.s();
+    // The same rounded square as the menu-bar logo, larger.
+    let d = 56.0 * s;
+    let c = ui.fade(ACCENT);
+    ui.cx.gfx.fill_rrect(rect((w - d) / 2.0, 16.0 * s, d, d), d * 0.31, c);
+    let mut y = 16.0 * s + d + 12.0 * s;
+    ui.label(&about.0, 16.0, 700, rect(12.0 * s, y, w - 24.0 * s, 26.0 * s), 0);
+    y += 26.0 * s + 12.0 * s;
+    let split = 104.0 * s;
+    for (label, value) in &about.1 {
+        ui.label(label, 12.5, 600, rect(12.0 * s, y, split - 20.0 * s, 24.0 * s), 1);
+        ui.dim_label(value, 12.5, rect(split, y, w - split - 14.0 * s, 24.0 * s), -1);
+        y += 24.0 * s;
+    }
+    if footer(ui, w, y, "More Info…") {
+        ui.cx.cmds.push(Cmd::Launch("ms-settings:about".into()));
+        *close = true;
+    }
+}
+
+// --------------------------------------------------------------- Force Quit
+
+const FQ_MAX: usize = 10;
+
+struct ForceQuit<'a> {
+    apps: &'a mut Vec<FqApp>,
+    sel: &'a mut Option<usize>,
+    confirm: &'a mut bool,
+    failed: &'a mut bool,
+}
+
+fn draw_force_quit(ui: &mut Ui, fq: &mut ForceQuit, w: f32, close: &mut bool) {
+    let s = ui.s();
+    header(ui, w, "Force Quit Applications");
+    ui.dim_label("If an app doesn't respond, select it and click Force Quit.", 11.5, rect(16.0 * s, 42.0 * s, w - 32.0 * s, 22.0 * s), -1);
+    let mut y = 68.0 * s;
+    if fq.apps.is_empty() {
+        ui.dim_label("No apps are open.", 12.5, rect(16.0 * s, y, w - 32.0 * s, 30.0 * s), -1);
+        y += 30.0 * s;
+    }
+    for (i, app) in fq.apps.iter().take(FQ_MAX).enumerate() {
+        let r = rect(6.0 * s, y, w - 12.0 * s, 30.0 * s);
+        let selected = *fq.sel == Some(i);
+        if selected {
+            let c = ui.fade(ACCENT);
+            ui.cx.gfx.fill_rrect(r, 6.0 * s, c);
+        } else if ui.row(r) && !*fq.confirm {
+            *fq.sel = Some(i);
+            *fq.failed = false;
+        }
+        let fg = if selected { rgba(1.0, 1.0, 1.0, ui.a) } else { ui.ink(0.92) };
+        let name_r = rect(r.left + 12.0 * s, r.top, w - 40.0 * s, 30.0 * s);
+        ui.text(&app.name, 13.0, 400, name_r, -1, fg);
+        if app.hung {
+            let nw = ui.cx.gfx.text_width(&app.name, 13.0 * s, 400);
+            let red = if selected { rgba(1.0, 0.85, 0.85, ui.a) } else { ui.fade(rgba(1.0, 0.27, 0.23, 1.0)) };
+            ui.text("(Not Responding)", 13.0, 400, rect(name_r.left + nw + 6.0 * s, r.top, w, 30.0 * s), -1, red);
+        }
+        y += 30.0 * s;
+    }
+    y += 10.0 * s;
+    if *fq.failed {
+        let red = ui.fade(rgba(1.0, 0.27, 0.23, 1.0));
+        ui.text("It could not be quit (it may run as administrator).", 11.5, 400, rect(16.0 * s, y, w - 32.0 * s, 22.0 * s), -1, red);
+        y += 22.0 * s;
+    }
+    let chosen = fq.sel.and_then(|i| fq.apps.get(i)).map(|a| a.name.clone());
+    let bw = 110.0 * s;
+    if let (true, Some(name)) = (*fq.confirm, &chosen) {
+        ui.label(&format!("Force quit “{name}”? Unsaved changes will be lost."), 12.5, 500, rect(16.0 * s, y, w - 32.0 * s, 40.0 * s), -1);
+        y += 44.0 * s;
+        if ui.button(rect(w - 16.0 * s - bw * 2.0 - 8.0 * s, y, bw, 28.0 * s), "Cancel", false) {
+            *fq.confirm = false;
+        }
+        if ui.button(rect(w - 16.0 * s - bw, y, bw, 28.0 * s), "Force Quit", true) {
+            if let Some(i) = *fq.sel {
+                if crate::win::sysinfo::force_quit(&fq.apps[i].pids) {
+                    fq.apps.remove(i);
+                } else {
+                    *fq.failed = true;
+                }
+            }
+            *fq.sel = None;
+            *fq.confirm = false;
+        }
+    } else {
+        if ui.button(rect(w - 16.0 * s - bw * 2.0 - 8.0 * s, y, bw, 28.0 * s), "Close", false) {
+            *close = true;
+        }
+        if ui.button(rect(w - 16.0 * s - bw, y, bw, 28.0 * s), "Force Quit", chosen.is_some()) && chosen.is_some() {
+            *fq.confirm = true;
+        }
     }
 }
 

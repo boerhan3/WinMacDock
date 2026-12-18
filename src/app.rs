@@ -114,6 +114,9 @@ pub enum Cmd {
     HideApp(AppKey),
     ZoomFg,
     CloseFg,
+    /// Menu-bar logo menu: About This PC and Force Quit panels.
+    AboutPc,
+    ForceQuit,
 }
 
 /// Shared services every UI component draws on.
@@ -823,6 +826,11 @@ impl App {
                     }
                 }
             }
+            crate::win::sysinfo::WM_APP_PRIVACY => {
+                if let Some(bar) = &mut self.menubar {
+                    bar.privacy_changed();
+                }
+            }
             WM_APP_STATUS | WM_POWERBROADCAST => {
                 if let Some(bar) = &mut self.menubar {
                     bar.status_changed();
@@ -1024,6 +1032,12 @@ impl App {
                 self.dock.raise();
             }
             Cmd::Spotlight => self.spotlight.toggle(&mut self.cx),
+            Cmd::AboutPc | Cmd::ForceQuit => {
+                if let Some(bar) = &mut self.menubar {
+                    let kind = if matches!(cmd, Cmd::AboutPc) { crate::ui::popover::Kind::About } else { crate::ui::popover::Kind::ForceQuit };
+                    bar.open_dialog(&mut self.cx, kind);
+                }
+            }
             Cmd::Power(action) => crate::win::power::run(action),
             Cmd::Lock => unsafe {
                 let _ = LockWorkStation();

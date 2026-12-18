@@ -146,6 +146,12 @@ pub struct MenuBarCfg {
     pub tray_hidden: Vec<String>,
     /// Show "85%" next to the battery icon.
     pub battery_percent: bool,
+    /// CPU, memory and network speed.
+    pub system_monitor: bool,
+    /// Orange and green dots while the microphone or camera is in use.
+    pub privacy_dots: bool,
+    /// The keyboard language (when more than one is installed).
+    pub input_language: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -211,7 +217,7 @@ impl Default for DockCfg {
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { enabled: true, height: 28.0, clock_24h: true, tray_icons: true, tray_hidden: Vec::new(), battery_percent: false }
+        Self { enabled: true, height: 28.0, clock_24h: true, tray_icons: true, tray_hidden: Vec::new(), battery_percent: false, system_monitor: false, privacy_dots: true, input_language: true }
     }
 }
 
