@@ -39,7 +39,12 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
       - Control Center: Wi-Fi, Bluetooth and Dark Mode toggles, display brightness, volume, Now Playing controls, Lock Screen and Screenshot.
       - Clock: a calendar.
 - **Launchpad**: starts empty. Click **Add Apps**, then click apps to add or remove them (blue check = in Launchpad), then **Done**. Type to filter; right-click an app to add it to the Dock or remove it from Launchpad. Drag icons to rearrange them (rest at the screen side to change page). Drop an app onto another to make a folder; click a folder to open it, click its name to rename it, and drag an app out of the panel to take it out of the folder.
-- **Spotlight**: a keyboard shortcut that you choose in Settings. Type to search, then Enter to open.
+- **Spotlight**: a keyboard shortcut that you choose in Settings. Type to search, then Enter to open. It finds:
+  - apps;
+  - files and folders in your user folder, by name, through the Windows Search index (the same index File Explorer uses; nothing is sent anywhere);
+  - Windows Settings pages ("wifi", "bluetooth", "dark mode" …);
+  - sums, such as `12*(3+4)`, `15% * 80` or `sqrt(2)`. Enter copies the answer;
+  - a web search for what you typed, always last.
 - **Window buttons**: Windows' own minimize / maximize / close buttons are replaced in place by red, yellow and green buttons, also in apps that draw their own title bar (browsers, Electron apps). Office and apps such as Docker Desktop, which do not report their buttons to Windows, are handled too; other apps of that kind keep their own.
 - **Touchscreen**: while you use a finger or pen, extra controls appear (Settings → General → Touch controls: Automatic / Always / Off):
   - A handle at the bottom edge: tap it to open an auto-hidden Dock. Tap an icon to open it, hold it for its menu, or slide along the Dock to magnify.

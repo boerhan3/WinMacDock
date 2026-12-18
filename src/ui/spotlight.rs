@@ -1,4 +1,6 @@
-//! Spotlight: a centered search bar that finds and launches apps.
+//! Spotlight: a centered search bar. It finds apps, files (through the
+//! Windows Search index), Windows Settings pages and arithmetic, and offers
+//! a web search.
 
 use std::collections::HashMap;
 
@@ -14,15 +16,30 @@ use crate::util::{lp_y, rect, rgba};
 use crate::win::apps;
 use crate::win::glass::Glass;
 use crate::win::icons;
+use crate::win::search::{self, FileHit, FileSearch};
 
 pub const ICON_CONSUMER: u8 = 2;
-const MAX_ROWS: usize = 7;
+const MAX_ROWS: usize = 8;
+/// Icon keys at or above this belong to files (below: app indices).
+const FILE_KEYS: usize = 1 << 24;
+
+#[derive(Clone, PartialEq)]
+enum Hit {
+    App(usize),
+    /// The expression's value.
+    Calc(f64),
+    /// Index into `search::SETTINGS`.
+    Setting(usize),
+    /// Index into `files`.
+    File(usize),
+    Web,
+}
 
 pub struct Spotlight {
     glass: Glass,
     pub hwnd: HWND,
     surf: Option<Surface>,
-    results: Vec<usize>,
+    results: Vec<Hit>,
     icons: HashMap<usize, Option<ID2D1Bitmap>>,
     query: String,
     selected: usize,
@@ -34,6 +51,13 @@ pub struct Spotlight {
     dirty: bool,
     win_h: i32,
     generation: u32,
+    finder: FileSearch,
+    /// Id of the newest file search sent, and the files found for the
+    /// query it belongs to, each with its icon key.
+    search_id: u32,
+    files: Vec<(FileHit, usize)>,
+    files_for: String,
+    next_file_key: usize,
 }
 
 fn tint(dark: bool) -> u32 {
@@ -59,14 +83,19 @@ impl Spotlight {
             dirty: false,
             win_h: 0,
             generation: 0,
+            finder: FileSearch::new(cx.main),
+            search_id: 0,
+            files: Vec::new(),
+            files_for: String::new(),
+            next_file_key: FILE_KEYS,
         }
     }
 
     /// Bar x, y, width, bar height, row height — all in screen pixels.
     fn geometry(cx: &Ctx) -> (i32, i32, i32, f32, f32) {
         let s = cx.s;
-        let w = (660.0 * s).min(cx.sw as f32 - 40.0) as i32;
-        ((cx.sw - w) / 2, (cx.sh as f32 * 0.22) as i32, w, 56.0 * s, 44.0 * s)
+        let w = (680.0 * s).min(cx.sw as f32 - 40.0) as i32;
+        ((cx.sw - w) / 2, (cx.sh as f32 * 0.2) as i32, w, 56.0 * s, 44.0 * s)
     }
 
     fn max_height(cx: &Ctx) -> i32 {
@@ -86,6 +115,8 @@ impl Spotlight {
         cx.request_apps();
         self.query.clear();
         self.results.clear();
+        self.files.clear();
+        self.files_for.clear();
         self.icons.clear();
         self.generation = self.generation.wrapping_add(1);
         self.selected = 0;
@@ -150,15 +181,15 @@ impl Spotlight {
         }
         self.surf = None;
         self.icons.clear();
+        self.files.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
     /// The shared app list was replaced; cached indices are stale.
     pub fn apps_changed(&mut self, cx: &Ctx) {
-        self.icons.clear();
-        self.generation = self.generation.wrapping_add(1);
+        self.icons.retain(|&k, _| k >= FILE_KEYS);
         if self.visible {
-            self.search(cx);
+            self.rebuild(cx, true);
         }
     }
 
@@ -170,16 +201,63 @@ impl Spotlight {
         }
     }
 
+    /// The file search finished (see `search::WM_APP_FILES`).
+    pub fn files_ready(&mut self, cx: &Ctx) {
+        let Some((id, hits)) = FileSearch::take() else { return };
+        if id != self.search_id || !self.visible {
+            return;
+        }
+        self.files = hits
+            .into_iter()
+            .map(|h| {
+                self.next_file_key += 1;
+                (h, self.next_file_key)
+            })
+            .collect();
+        self.files_for = self.query.trim().to_lowercase();
+        self.rebuild(cx, false);
+    }
+
+    /// The query changed: rebuild what can be found at once, and ask for files.
     fn search(&mut self, cx: &Ctx) {
+        self.search_id = self.search_id.wrapping_add(1);
+        self.finder.find(self.search_id, self.query.trim());
+        self.rebuild(cx, true);
+    }
+
+    fn rebuild(&mut self, cx: &Ctx, reset_selection: bool) {
         let q = self.query.trim().to_lowercase();
+        let before = self.results.get(self.selected).cloned();
         self.results.clear();
         if !q.is_empty() {
-            let mut scored: Vec<(i32, usize)> =
-                cx.apps.iter().enumerate().filter_map(|(i, a)| apps::score(&q, &a.lower).map(|s| (s, i))).collect();
+            if let Some(v) = search::calc(&q) {
+                self.results.push(Hit::Calc(v));
+            }
+            // Files found for an earlier query would be misleading.
+            let files: Vec<usize> = if self.files_for == q { (0..self.files.len()).collect() } else { Vec::new() };
+            let settings = search::settings(&q, 2);
+            let mut scored: Vec<(i32, usize)> = cx.apps.iter().enumerate().filter_map(|(i, a)| apps::score(&q, &a.lower).map(|s| (s, i))).collect();
             scored.sort_by(|a, b| b.0.cmp(&a.0));
-            self.results = scored.into_iter().take(MAX_ROWS).map(|(_, i)| i).collect();
+            // Apps whose name contains the words come first; apps that only
+            // match letter by letter ("wifi" in "Windows Software Development
+            // Kit") come after settings and files.
+            let (strong, weak): (Vec<_>, Vec<_>) = scored.into_iter().partition(|(s, _)| *s > 100);
+            let room = MAX_ROWS - self.results.len() - 1;
+            let app_rows = room.saturating_sub(settings.len() + files.len().min(3)).max(room.min(3));
+            self.results.extend(strong.into_iter().take(app_rows).map(|(_, i)| Hit::App(i)));
+            self.results.extend(settings.into_iter().map(Hit::Setting));
+            let left = MAX_ROWS.saturating_sub(self.results.len() + 1);
+            self.results.extend(files.into_iter().take(left).map(Hit::File));
+            let left = MAX_ROWS.saturating_sub(self.results.len() + 1);
+            self.results.extend(weak.into_iter().take(left).map(|(_, i)| Hit::App(i)));
+            self.results.truncate(MAX_ROWS - 1);
+            self.results.push(Hit::Web);
         }
-        self.selected = 0;
+        // Keep the highlighted row when results only grew.
+        self.selected = match (reset_selection, before) {
+            (false, Some(b)) => self.results.iter().position(|r| *r == b).unwrap_or(0),
+            _ => 0,
+        };
         let (_, _, _, _, row) = Self::geometry(cx);
         self.list_h.set(self.results.len() as f32 * row);
         if !cx.animate {
@@ -189,10 +267,20 @@ impl Spotlight {
     }
 
     fn launch(&mut self, cx: &mut Ctx) {
-        if let Some(&ai) = self.results.get(self.selected) {
-            cx.cmds.push(Cmd::Open(cx.apps[ai].launch.clone()));
-            self.close(cx);
+        let Some(hit) = self.results.get(self.selected).cloned() else { return };
+        match hit {
+            Hit::App(ai) => cx.cmds.push(Cmd::Open(cx.apps[ai].launch.clone())),
+            // Enter copies the result, ready to paste.
+            Hit::Calc(v) => crate::util::set_clipboard(&search::format_number(v).replace(',', "")),
+            Hit::Setting(i) => cx.cmds.push(Cmd::Launch(search::SETTINGS[i].2.into())),
+            Hit::File(i) => {
+                if let Some((f, _)) = self.files.get(i) {
+                    cx.cmds.push(Cmd::Launch(f.path.clone()));
+                }
+            }
+            Hit::Web => cx.cmds.push(Cmd::Launch(format!("https://www.google.com/search?q={}", search::url_encode(self.query.trim())))),
         }
+        self.close(cx);
     }
 
     pub fn on_msg(&mut self, cx: &mut Ctx, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
@@ -232,7 +320,7 @@ impl Spotlight {
             }
             WM_MOUSEMOVE | WM_LBUTTONUP => {
                 let (_, _, _, bar, row) = Self::geometry(cx);
-                let y = lp_y(lp) as f32 - bar;
+                let y = lp_y(lp) as f32 - bar - 4.0 * cx.s;
                 if y >= 0.0 {
                     let i = (y / row) as usize;
                     if i < self.results.len() {
@@ -261,6 +349,15 @@ impl Spotlight {
         self.visible && (self.dirty || self.open.active() || self.list_h.active())
     }
 
+    /// Icon key and what to load it from, for hits that show a picture.
+    fn icon_source<'a>(&'a self, cx: &'a Ctx, hit: &Hit) -> Option<(usize, &'a str)> {
+        match hit {
+            Hit::App(ai) => Some((*ai, cx.apps[*ai].launch.as_str())),
+            Hit::File(i) => self.files.get(*i).map(|(f, key)| (*key, f.path.as_str())),
+            _ => None,
+        }
+    }
+
     pub fn frame(&mut self, cx: &mut Ctx, dt: f32) {
         if !self.visible {
             return;
@@ -280,10 +377,11 @@ impl Spotlight {
         let (_, _, w, bar, row) = Self::geometry(cx);
         let w = w as f32;
         let icon_px = (30.0 * s).ceil() as i32;
-        for &ai in &self.results {
-            if !self.icons.contains_key(&ai) {
-                self.icons.insert(ai, None);
-                cx.icon_loader.request(icons::icon_id(ICON_CONSUMER, self.generation, ai), &cx.apps[ai].launch, icon_px);
+        let wanted: Vec<(usize, String)> = self.results.iter().filter_map(|h| self.icon_source(cx, h)).map(|(k, n)| (k, n.to_string())).collect();
+        for (key, name) in wanted {
+            if !self.icons.contains_key(&key) {
+                self.icons.insert(key, None);
+                cx.icon_loader.request(icons::icon_id(ICON_CONSUMER, self.generation, key), &name, icon_px);
             }
         }
         let Some(surf) = &self.surf else { return };
@@ -309,7 +407,8 @@ impl Spotlight {
         if visible_h > 1.0 {
             cx.gfx.line(14.0 * s, bar, w - 14.0 * s, bar, 1.0, ink(0.12));
         }
-        for (i, &ai) in self.results.iter().enumerate() {
+        let query = self.query.trim().to_string();
+        for (i, hit) in self.results.iter().enumerate() {
             let top = bar + 4.0 * s + i as f32 * row;
             let reveal = ((visible_h - i as f32 * row) / row).clamp(0.0, 1.0);
             if reveal <= 0.0 {
@@ -321,11 +420,48 @@ impl Spotlight {
             }
             let isz = 30.0 * s;
             let ir = rect(18.0 * s, top + (row - isz) / 2.0, isz, isz);
-            if let Some(Some(bmp)) = self.icons.get(&ai) {
-                cx.gfx.bitmap(bmp, ir, t * reveal);
+            let main_c = if hot { rgba(1.0, 1.0, 1.0, t * reveal) } else { ink(0.92 * reveal) };
+            let dim_c = if hot { rgba(1.0, 1.0, 1.0, 0.75 * t * reveal) } else { ink(0.5 * reveal) };
+            let glyph = |cx: &mut Ctx, g: char| {
+                let tile = if hot { rgba(1.0, 1.0, 1.0, 0.22 * t * reveal) } else { ink(0.1 * reveal) };
+                cx.gfx.fill_rrect(ir, 7.0 * s, tile);
+                cx.gfx.glyph(g, 16.0 * s, ir, main_c);
+            };
+            let (title, detail, kind): (String, Option<String>, &str) = match hit {
+                Hit::App(ai) => (cx.apps[*ai].name.clone(), None, "Application"),
+                Hit::Calc(v) => (format!("= {}", search::format_number(*v)), Some(query.clone()), "Calculator · Enter copies"),
+                Hit::Setting(si) => (search::SETTINGS[*si].0.to_string(), None, "Settings"),
+                Hit::File(fi) => match self.files.get(*fi) {
+                    Some((f, _)) => {
+                        let parent = f.path.rsplit_once('\\').map(|(p, _)| p.to_string()).unwrap_or_default();
+                        (f.name.clone(), Some(parent), if f.folder { "Folder" } else { "Document" })
+                    }
+                    None => continue,
+                },
+                Hit::Web => (format!("Search the web for “{query}”"), None, "Web"),
+            };
+            match self.icon_source(cx, hit) {
+                Some((key, _)) => {
+                    if let Some(Some(bmp)) = self.icons.get(&key) {
+                        cx.gfx.bitmap(bmp, ir, t * reveal);
+                    }
+                }
+                None => match hit {
+                    Hit::Calc(_) => glyph(cx, '\u{E8EF}'),
+                    Hit::Setting(_) => glyph(cx, '\u{E713}'),
+                    _ => glyph(cx, '\u{E774}'),
+                },
             }
-            let color = if hot { rgba(1.0, 1.0, 1.0, t * reveal) } else { ink(0.92 * reveal) };
-            cx.gfx.text(&cx.apps[ai].name, 15.0 * s, 400, rect(60.0 * s, top, w - 80.0 * s, row), -1, color);
+            let kind_w = cx.gfx.text_width(kind, 11.5 * s, 400) + 16.0 * s;
+            cx.gfx.text(kind, 11.5 * s, 400, rect(w - kind_w - 14.0 * s, top, kind_w, row), 1, dim_c);
+            let text_w = w - 60.0 * s - kind_w - 24.0 * s;
+            match detail {
+                Some(d) => {
+                    cx.gfx.text(&title, 14.5 * s, 400, rect(60.0 * s, top + 3.0 * s, text_w, row / 2.0), -1, main_c);
+                    cx.gfx.text(&d, 11.5 * s, 400, rect(60.0 * s, top + row / 2.0 - 1.0 * s, text_w, row / 2.0 - 3.0 * s), -1, dim_c);
+                }
+                None => cx.gfx.text(&title, 15.0 * s, 400, rect(60.0 * s, top, text_w, row), -1, main_c),
+            }
         }
         cx.gfx.reset_transform();
         surf.end(&cx.gfx);

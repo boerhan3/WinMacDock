@@ -18,6 +18,7 @@ mod win {
     pub mod outside;
     pub mod power;
     pub mod recovery;
+    pub mod search;
     pub mod status;
     pub mod sysinfo;
     pub mod sysctl;

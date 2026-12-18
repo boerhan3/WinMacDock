@@ -865,6 +865,7 @@ impl App {
                 self.launchpad.apps_changed(&mut self.cx);
                 self.spotlight.apps_changed(&self.cx);
             }
+            crate::win::search::WM_APP_FILES => self.spotlight.files_ready(&self.cx),
             WM_APP_ICON => {
                 let icon = unsafe { Box::from_raw(lp.0 as *mut LoadedIcon) };
                 let bmp = if icon.pixels.is_empty() { None } else { self.cx.gfx.create_bitmap(icon.w, icon.h, &icon.pixels) };
