@@ -332,6 +332,8 @@ pub fn run(opts: RunOptions) -> Result<()> {
         for (lo, hi) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART),
+            // A window was moved or resized (it may now cover the Dock's place).
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         ] {
             SetWinEventHook(lo, hi, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -506,6 +508,7 @@ impl App {
         self.fullscreen = fs;
         let show = fs.is_none_or(|m| m != self.dock.monitor());
         self.dock.set_visible(show);
+        self.dock.check_covered(&self.cx);
         if show {
             // Other always-on-top windows may have been raised over the Dock.
             self.dock.raise();
@@ -757,6 +760,7 @@ impl App {
             WM_TIMER if wp.0 == TIMER_SNAP => {
                 // Some changes come without any event (closing Task View over
                 // the desktop, an app still starting up), so look again.
+                self.dock.check_covered(&self.cx);
                 let fs = if self.launchpad.visible { None } else { fullscreen_monitor(&self.cx) };
                 if fs != self.fullscreen {
                     self.update_visibility();

@@ -18,7 +18,9 @@ mod win {
     pub mod outside;
     pub mod power;
     pub mod recovery;
+    pub mod droptarget;
     pub mod photo;
+    pub mod recent;
     pub mod search;
     pub mod status;
     pub mod sysinfo;

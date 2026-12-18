@@ -15,7 +15,8 @@ use crate::render::gfx::Surface;
 use crate::ui::menu::{Anchor, Menu, MenuItem};
 use crate::util::{WM_MOUSELEAVE, lp_x, lp_y, rect, rgba, shell_open};
 use crate::win::glass::Glass;
-use crate::win::{appbar, icons};
+use crate::win::droptarget::{self, Dropped, DND_DROP, DND_LEAVE, DND_OVER, WM_APP_DND};
+use crate::win::{appbar, icons, recent};
 use crate::win::tracker::{self, AppKey};
 
 pub const MENU_TAG_DOCK: u32 = 1;
@@ -26,6 +27,7 @@ enum Kind {
     Launchpad,
     App,
     Sep,
+    Downloads,
     Trash,
 }
 
@@ -101,6 +103,9 @@ pub struct Dock {
     edges: Vec<(HWND, RECT)>,
     shown: bool,
     autohide: bool,
+    /// Intelligent hiding: hide only while a window is in the Dock's place.
+    smart: bool,
+    covered: bool,
     /// 0 = fully shown, 1 = slid off the bottom edge.
     hide: Spring,
     /// When to slide away after the pointer left.
@@ -173,6 +178,8 @@ impl Dock {
             edges: Vec::new(),
             shown: false,
             autohide: cx.cfg.dock.autohide,
+            smart: cx.cfg.dock.smart_hide,
+            covered: true,
             hide: Spring::new(if cx.cfg.dock.autohide { 1.0 } else { 0.0 }, 300.0, 34.0),
             hide_at: None,
             held: false,
@@ -182,6 +189,9 @@ impl Dock {
             press: None,
         };
         dock.rebuild(cx);
+        // Files dropped on the Dock open in an app or go to the Recycle Bin.
+        droptarget::register(dock.glass.hwnd, dock.hwnd);
+        droptarget::register(dock.hwnd, dock.hwnd);
         dock.set_visible(true);
         dock.reserve(cx);
         dock.make_edges();
@@ -197,7 +207,7 @@ impl Dock {
 
     /// Show the touch handle exactly while there is a hidden Dock to open.
     fn update_handle(&mut self, cx: &Ctx) {
-        let want = self.touch && self.autohide && self.shown && self.hide.target > 0.5;
+        let want = self.touch && self.hides() && self.shown && self.hide.target > 0.5;
         if !want {
             if let Some((h, _)) = self.handle.take() {
                 unsafe {
@@ -247,7 +257,7 @@ impl Dock {
         let y = (lp_y(lp) - self.win_y) as f32;
         match msg {
             WM_POINTERDOWN => {
-                if self.autohide && self.hide.target > 0.5 {
+                if self.hides() && self.hide.target > 0.5 {
                     self.press = None;
                     self.touch_open();
                 } else {
@@ -272,7 +282,7 @@ impl Dock {
                         if !moved && at.elapsed().as_millis() >= crate::win::touch::HOLD_MS {
                             self.context_menu(cx, menu);
                         } else {
-                            self.click(cx);
+                            self.click(cx, menu);
                         }
                     }
                     self.leave();
@@ -363,6 +373,8 @@ impl Dock {
 
     pub fn shutdown(&mut self) {
         appbar::unregister(self.glass.hwnd);
+        droptarget::unregister(self.glass.hwnd);
+        droptarget::unregister(self.hwnd);
         unsafe {
             if let Some((h, _)) = self.handle.take() {
                 let _ = DestroyWindow(h);
@@ -408,10 +420,17 @@ impl Dock {
             });
         }
         items.push(Item::fixed(Kind::Sep, "", None));
+        if cx.cfg.dock.downloads {
+            if let Some(dir) = recent::downloads_dir() {
+                items.push(Item::fixed(Kind::Downloads, "Downloads", icons::load(&cx.gfx, &dir, px)));
+            }
+        }
         items.push(Item::fixed(Kind::Trash, "Recycle Bin", icons::load(&cx.gfx, "shell:RecycleBinFolder", px)));
         self.items = items;
         self.autohide = cx.cfg.dock.autohide;
-        self.hide.set(if self.autohide && !self.hover { 1.0 } else { 0.0 });
+        self.smart = cx.cfg.dock.smart_hide;
+        self.check_covered(cx);
+        self.hide.set(if self.hides() && !self.hover { 1.0 } else { 0.0 });
         self.sync(cx, false);
     }
 
@@ -528,7 +547,7 @@ impl Dock {
 
     /// Show an auto-hidden Dock for a moment (a window is minimizing into it).
     pub fn peek(&mut self) {
-        if self.autohide && !self.hover && self.shown {
+        if self.hides() && !self.hover && self.shown {
             self.hide.set(0.0);
             self.hide_at = Some(Instant::now() + std::time::Duration::from_millis(1300));
             self.dirty = true;
@@ -594,6 +613,45 @@ impl Dock {
         Lay { panel: (start - m.pad_x, panel_y, total + m.pad_x * 2.0, m.panel_h), slots }
     }
 
+    /// Does the Dock slide away when the pointer leaves it?
+    fn hides(&self) -> bool {
+        self.autohide && (!self.smart || self.covered)
+    }
+
+    /// Intelligent hiding: look whether a window overlaps the Dock's place.
+    pub fn check_covered(&mut self, cx: &Ctx) {
+        if !(self.autohide && self.smart) {
+            return;
+        }
+        let m = metrics(cx);
+        let (px, _, pw, _) = self.layout(cx).panel;
+        let top = self.win_y + self.win_h - (m.margin + m.panel_h) as i32;
+        let (left, right) = (self.win_x + px as i32, self.win_x + (px + pw) as i32);
+        // Windows have an invisible border of a few pixels for resizing.
+        let edge = (8.0 * cx.s) as i32;
+        let covered = cx.tracker.wins.iter().any(|w| unsafe {
+            let mut r = RECT::default();
+            IsWindowVisible(w.hwnd).as_bool()
+                && !IsIconic(w.hwnd).as_bool()
+                && GetWindowRect(w.hwnd, &mut r).is_ok()
+                && r.bottom - edge > top
+                && r.top < self.mon.bottom
+                && r.left + edge < right
+                && r.right - edge > left
+        });
+        if covered == self.covered {
+            return;
+        }
+        self.covered = covered;
+        if !covered {
+            self.hide_at = None;
+            self.hide.set(0.0);
+        } else if !self.hover && !self.held {
+            self.hide_at = Some(Instant::now() + std::time::Duration::from_millis(400));
+        }
+        self.dirty = true;
+    }
+
     fn set_click_through(&self, on: bool) {
         unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
@@ -624,7 +682,7 @@ impl Dock {
         self.hover_idx = None;
         self.mag.set(0.0);
         self.label.set(0.0);
-        if self.autohide {
+        if self.hides() {
             self.hide_at = Some(Instant::now() + std::time::Duration::from_millis(700));
         }
         self.set_click_through(true);
@@ -636,7 +694,7 @@ impl Dock {
         let (px, py, pw, _) = self.lay.panel;
         let edge = 6.0 * cx.s;
         // With auto-hide, the whole bottom edge of the screen keeps the Dock up.
-        if self.autohide && y >= self.win_h as f32 - 3.0 * cx.s {
+        if self.hides() && y >= self.win_h as f32 - 3.0 * cx.s {
             return true;
         }
         x >= px - edge && x <= px + pw + edge && y >= py - m.extra * self.mag.v.clamp(0.0, 1.0) - edge
@@ -745,10 +803,10 @@ impl Dock {
                         if d.active {
                             self.drop_item(cx, d);
                         } else {
-                            self.click(cx);
+                            self.click(cx, menu);
                         }
                     }
-                    None => self.click(cx),
+                    None => self.click(cx, menu),
                 }
                 Some(LRESULT(0))
             }
@@ -756,15 +814,17 @@ impl Dock {
                 self.context_menu(cx, menu);
                 Some(LRESULT(0))
             }
+            WM_APP_DND => Some(LRESULT(self.drag_files(cx, _wp.0, lp) as isize)),
             _ => None,
         }
     }
 
-    fn click(&mut self, cx: &mut Ctx) {
+    fn click(&mut self, cx: &mut Ctx, menu: &mut Menu) {
         let Some(i) = self.hover_idx else { return };
         let Some(it) = self.items.get_mut(i) else { return };
         match it.kind {
             Kind::Launchpad => cx.cmds.push(Cmd::Launchpad),
+            Kind::Downloads => self.downloads_menu(cx, menu),
             Kind::Trash => shell_open("shell:RecycleBinFolder"),
             Kind::Sep => {}
             Kind::App => {
@@ -888,7 +948,7 @@ impl Dock {
         if on {
             self.hide_at = None;
             self.hide.set(0.0);
-        } else if self.autohide && !self.hover {
+        } else if self.hides() && !self.hover {
             self.hide_at = Some(Instant::now() + std::time::Duration::from_millis(700));
         }
         self.dirty = true;
@@ -911,6 +971,16 @@ impl Dock {
                 x = left + w / 2.0;
             }
             if it.kind == Kind::App {
+                // Jump list: recent files this app opens.
+                let exe = it.key.exe.clone().or_else(|| icons::link_target(&it.launch)).unwrap_or_else(|| it.launch.clone());
+                let files = recent::for_app(&exe, 5);
+                if !files.is_empty() {
+                    items.push(MenuItem::disabled("Recent"));
+                    for f in files {
+                        items.push(MenuItem::new(&recent::short(&f.name, 40), Cmd::Launch(f.path)));
+                    }
+                    items.push(MenuItem::sep());
+                }
                 items.push(MenuItem::new(if it.running { "New Window" } else { "Open" }, Cmd::Launch(it.launch.clone())));
                 items.push(MenuItem::sep());
                 if it.pinned {
@@ -921,6 +991,10 @@ impl Dock {
                 if it.running {
                     items.push(MenuItem::sep());
                     items.push(MenuItem::new("Quit", Cmd::CloseApp(it.key.clone())));
+                }
+            } else if it.kind == Kind::Downloads {
+                if let Some(dir) = recent::downloads_dir() {
+                    items.push(MenuItem::new("Open Downloads", Cmd::Launch(dir)));
                 }
             } else if it.kind == Kind::Trash {
                 items.push(MenuItem::new("Open", Cmd::Launch("shell:RecycleBinFolder".into())));
@@ -935,6 +1009,72 @@ impl Dock {
         }
         let y = self.win_y + (self.lay.panel.1 - 10.0 * cx.s) as i32;
         menu.show(cx, items, self.win_x + x as i32, y, Anchor::Above, MENU_TAG_DOCK);
+    }
+
+    /// The Downloads stack: the newest files, newest first, above the Dock.
+    fn downloads_menu(&mut self, cx: &mut Ctx, menu: &mut Menu) {
+        let Some(dir) = recent::downloads_dir() else { return };
+        let mut items: Vec<MenuItem> = recent::downloads(12).into_iter().map(|f| MenuItem::new(&recent::short(&f.name, 44), Cmd::Launch(f.path))).collect();
+        if items.is_empty() {
+            items.push(MenuItem::disabled("No downloads"));
+        }
+        items.push(MenuItem::sep());
+        items.push(MenuItem::new("Open in File Explorer", Cmd::Launch(dir)));
+        let x = self.hover_idx.and_then(|i| self.lay.slots.get(i)).map_or(self.cursor, |&(l, w, _)| l + w / 2.0);
+        let y = self.win_y + (self.lay.panel.1 - 10.0 * cx.s) as i32;
+        menu.show(cx, items, self.win_x + x as i32, y, Anchor::Above, MENU_TAG_DOCK);
+    }
+
+    /// Item under window x, if any.
+    fn item_at(&self, cx: &Ctx, x: f32) -> Option<usize> {
+        let lay = self.layout(cx);
+        lay.slots.iter().position(|&(l, w, _)| x >= l && x < l + w).filter(|&i| self.items[i].kind != Kind::Sep)
+    }
+
+    /// Files dragged over the Dock (see `droptarget`); returns the DROPEFFECT.
+    fn drag_files(&mut self, cx: &mut Ctx, what: usize, lp: LPARAM) -> u32 {
+        use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE};
+        match what {
+            DND_OVER => {
+                let (sx, _) = droptarget::unpack(lp);
+                let x = (sx - self.win_x) as f32;
+                self.enter(x);
+                match self.item_at(cx, x).map(|i| self.items[i].kind) {
+                    Some(Kind::App) => DROPEFFECT_COPY.0,
+                    Some(Kind::Trash) => DROPEFFECT_MOVE.0,
+                    _ => DROPEFFECT_NONE.0,
+                }
+            }
+            DND_DROP => {
+                let d = unsafe { Box::from_raw(lp.0 as *mut Dropped) };
+                let x = (d.x - self.win_x) as f32;
+                // Lay the icons out for where the pointer is now, as they are drawn.
+                self.cursor = x;
+                let target = self.item_at(cx, x);
+                self.leave();
+                let Some(i) = target else { return DROPEFFECT_NONE.0 };
+                let it = &mut self.items[i];
+                match it.kind {
+                    Kind::App => {
+                        open_with(&it.launch, &d.files);
+                        if cx.animate && !it.running {
+                            it.bounce = Some((Instant::now(), None));
+                        }
+                        DROPEFFECT_COPY.0
+                    }
+                    Kind::Trash => {
+                        recycle(d.files);
+                        DROPEFFECT_MOVE.0
+                    }
+                    _ => DROPEFFECT_NONE.0,
+                }
+            }
+            DND_LEAVE => {
+                self.leave();
+                DROPEFFECT_NONE.0
+            }
+            _ => DROPEFFECT_NONE.0,
+        }
     }
 
     pub fn needs_frame(&self) -> bool {
@@ -957,7 +1097,7 @@ impl Dock {
         self.label.tick(dt);
         if self.hide_at.is_some_and(|t| Instant::now() >= t) {
             self.hide_at = None;
-            if !self.hover && !self.held {
+            if !self.hover && !self.held && self.hides() {
                 self.hide.set(1.0);
             }
         }
@@ -1000,7 +1140,7 @@ impl Dock {
             }
         }
 
-        if self.autohide && self.hide.v > 0.985 && !self.hide.active() {
+        if self.hides() && self.hide.v > 0.985 && !self.hide.active() {
             // Hidden: leave an invisible 2px strip at the screen edge to catch the pointer.
             self.glass.set_opacity(0.0);
             // The whole bottom edge reveals the Dock: its width cannot be seen while hidden.
@@ -1163,4 +1303,44 @@ impl Drop for Dock {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// Open `files` in the app started by `launch` (an .exe or a shortcut). Store
+/// apps can't take files this way, so each file opens in its own default app.
+fn open_with(launch: &str, files: &[String]) {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    if launch.to_lowercase().starts_with("shell:appsfolder") {
+        for f in files {
+            shell_open(f);
+        }
+        return;
+    }
+    let args = files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ");
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(launch), &HSTRING::from(args), None, SW_SHOWNORMAL);
+    }
+}
+
+/// Move files to the Recycle Bin (undoable, like the Trash on a Mac).
+fn recycle(files: Vec<String>) {
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::UI::Shell::*;
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        // A list of paths, each ended by a NUL, with one more NUL at the end.
+        let mut from: Vec<u16> = Vec::new();
+        for f in &files {
+            from.extend(f.encode_utf16());
+            from.push(0);
+        }
+        from.push(0);
+        let mut op = SHFILEOPSTRUCTW {
+            wFunc: FO_DELETE,
+            pFrom: windows::core::PCWSTR(from.as_ptr()),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
+            ..Default::default()
+        };
+        let _ = SHFileOperationW(&mut op);
+    });
 }

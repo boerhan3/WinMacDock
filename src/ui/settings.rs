@@ -456,7 +456,7 @@ fn general(ui: &mut Ui, f: &mut Form) {
 
 fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D1Bitmap>>, names: &mut HashMap<String, String>, pending: &mut Option<Section>) {
     let s = ui.s();
-    let g = f.group(ui, 3, 48.0);
+    let g = f.group(ui, 4, 48.0);
     let cy = row_label(ui, &g, 0, 48.0, "Size");
     let sr = rect(g.right - 234.0 * s, cy - 10.0 * s, 220.0 * s, 20.0 * s);
     let size_t = (ui.cx.cfg.dock.icon_size - 32.0) / 48.0;
@@ -478,6 +478,20 @@ fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D
         ui.cx.cfg.dock.autohide = hide;
         ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
     }
+    let cy = row_label(ui, &g, 3, 48.0, "Only hide when a window is in the way");
+    let smart = ui.cx.cfg.dock.smart_hide;
+    if ui.switch(g.right - 52.0 * s, cy - 11.0 * s, smart && hide) && hide {
+        ui.cx.cfg.dock.smart_hide = !smart;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+    }
+
+    let g = f.group(ui, 1, 44.0);
+    let mut v = ui.cx.cfg.dock.downloads;
+    if switch_row(ui, &g, 0, "Show Downloads next to the Recycle Bin", &mut v) {
+        ui.cx.cfg.dock.downloads = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+    }
+    f.note(ui, "Drop files on an app in the Dock to open them there, or on the Recycle Bin to delete them.");
 
     f.caption(ui, "Apps in the Dock");
     let pinned = ui.cx.cfg.dock.pinned.clone();

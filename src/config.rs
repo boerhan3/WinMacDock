@@ -131,6 +131,10 @@ pub struct DockCfg {
     pub autohide: bool,
     /// Executable paths, .lnk paths, or `shell:AppsFolder\<AppUserModelID>`.
     pub pinned: Vec<String>,
+    /// With `autohide`: stay in view until a window needs the Dock's place.
+    pub smart_hide: bool,
+    /// A Downloads folder next to the Recycle Bin.
+    pub downloads: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -216,6 +220,8 @@ impl Default for DockCfg {
                 r"shell:AppsFolder\Microsoft.WindowsStore_8wekyb3d8bbwe!App".into(),
                 r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into(),
             ],
+            smart_hide: false,
+            downloads: true,
         }
     }
 }
