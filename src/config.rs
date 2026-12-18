@@ -143,6 +143,10 @@ pub struct DockCfg {
     /// Where to show the weather for; 0, 0 asks Windows where the PC is.
     pub latitude: f64,
     pub longitude: f64,
+    /// A pixel-art cat that lives on top of the Dock.
+    pub mascot: bool,
+    /// Bars on the Dock that move with the sound being played.
+    pub music_bars: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -235,6 +239,8 @@ impl Default for DockCfg {
             fahrenheit: false,
             latitude: 0.0,
             longitude: 0.0,
+            mascot: false,
+            music_bars: false,
         }
     }
 }

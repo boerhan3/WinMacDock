@@ -36,6 +36,7 @@ mod win {
 mod ui {
     pub mod backdrop;
     pub mod dock;
+    pub mod dockfun;
     pub mod launchpad;
     pub mod menu;
     pub mod menubar;

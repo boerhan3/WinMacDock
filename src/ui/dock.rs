@@ -126,7 +126,11 @@ pub struct Dock {
     press: Option<(f32, f32, Instant)>,
     /// When the weather was last asked for.
     weather_at: Option<Instant>,
+    /// The cat and the music bars on top of the panel.
+    fun: crate::ui::dockfun::Fun,
 }
+
+const FUN_TIMER: usize = 21;
 
 fn metrics(cx: &Ctx) -> Metrics {
     let s = cx.s;
@@ -197,7 +201,13 @@ impl Dock {
             handle: None,
             press: None,
             weather_at: None,
+            fun: crate::ui::dockfun::Fun::new(cx),
         };
+        if dock.fun.enabled() {
+            unsafe {
+                SetTimer(Some(dock.hwnd), FUN_TIMER, crate::ui::dockfun::TICK_MS, None);
+            }
+        }
         dock.rebuild(cx);
         dock.tick_clock(cx);
         // Files dropped on the Dock open in an app or go to the Recycle Bin.
@@ -385,6 +395,9 @@ impl Dock {
     pub fn shutdown(&mut self) {
         appbar::unregister(self.glass.hwnd);
         droptarget::unregister(self.glass.hwnd);
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), FUN_TIMER);
+        }
         droptarget::unregister(self.hwnd);
         unsafe {
             if let Some((h, _)) = self.handle.take() {
@@ -875,6 +888,13 @@ impl Dock {
                 self.context_menu(cx, menu);
                 Some(LRESULT(0))
             }
+            WM_TIMER if _wp.0 == FUN_TIMER => {
+                // Nothing to animate while the Dock is out of sight.
+                if self.shown && self.hide.v < 0.98 && self.fun.tick() {
+                    self.dirty = true;
+                }
+                Some(LRESULT(0))
+            }
             WM_APP_DND => Some(LRESULT(self.drag_files(cx, _wp.0, lp) as isize)),
             _ => None,
         }
@@ -1240,6 +1260,10 @@ impl Dock {
         self.surf.begin(&cx.gfx);
         let edge = if cx.dark { rgba(1.0, 1.0, 1.0, 0.16) } else { rgba(1.0, 1.0, 1.0, 0.55) };
         cx.gfx.stroke_rrect(rect(px.round() + 0.5, py.round() + 0.5, pw.round() - 1.0, ph.round() - 1.0), 20.0 * s, 1.0, edge);
+
+        if self.fun.enabled() {
+            self.fun.draw(cx, px, py, pw, 1.0);
+        }
 
         let bottom = py + ph - m.pad_bottom;
         let now = Instant::now();

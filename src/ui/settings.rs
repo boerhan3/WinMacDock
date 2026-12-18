@@ -514,6 +514,17 @@ fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D
     }
     f.note(ui, "The weather comes from open-meteo.com, which is sent your position rounded to about 10 km.");
     f.y += 14.0 * s;
+    let g = f.group(ui, 2, 44.0);
+    let mut v = ui.cx.cfg.dock.mascot;
+    if switch_row(ui, &g, 0, "Cat on the Dock", &mut v) {
+        ui.cx.cfg.dock.mascot = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+    }
+    let mut v = ui.cx.cfg.dock.music_bars;
+    if switch_row(ui, &g, 1, "Bars that move with the music", &mut v) {
+        ui.cx.cfg.dock.music_bars = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+    }
     f.note(ui, "Drop files on an app in the Dock to open them there, or on the Recycle Bin to delete them.");
 
     f.caption(ui, "Apps in the Dock");

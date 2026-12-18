@@ -29,6 +29,7 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
   - **Minimized windows** get their own place right of the separator, as a small picture of the window with its app's icon. Click one to bring the window back. (Settings → Dock turns this off.)
   - **Downloads** sits next to the Recycle Bin: click it for your newest downloads.
   - Optional **clock and weather** tile (Settings → Dock, off by default). The weather comes from [Open-Meteo](https://open-meteo.com); your position, rounded to about 10 km, is sent to it and nothing else. Windows provides the position (Settings → Privacy → Location), or set `latitude` and `longitude` under `[dock]` in the configuration file.
+  - Optional extras on top of the Dock (Settings → Dock, off by default): a **pixel-art cat** that blinks, strolls, dances to music and sleeps when you are away, and **bars that move with the sound** your PC plays (only the output level is read; nothing is recorded).
   - **Drop files** on an app in the Dock to open them in that app, or on the Recycle Bin to delete them (they can be restored from there).
   - **Intelligent hiding** (Settings → Dock): with auto-hide on, the Dock stays in view until a window needs its place.
 - **Menu bar**: the system menu, the active app's name and a **Window** menu (Minimize, Zoom, Bring All to Front and the list of windows).
