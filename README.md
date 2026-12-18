@@ -54,7 +54,8 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
 - **Genie minimize**: every minimized window flows into its Dock icon along an S-shaped curve, whether it is minimized from the Dock, the yellow button, Win+Down or the app itself (Windows' own minimize animation is turned off while WinMacDock runs).
 - **Window previews**: hover a running app in the Dock to see live thumbnails of its windows; click one to switch, or its × to close it.
 - **Power menu** (menu-bar logo): Sleep, Hibernate (when enabled on the PC), Restart…, Shut Down…, Lock Screen and Log Out…; the last three ask first.
-- **Live wallpaper**: animated wallpapers in three groups (Abstract, Nature, Space), with a Calm / Normal / Lively speed setting, or a video of your choice. It pauses when the desktop is covered, the screen is locked or (optionally) the PC runs on battery.
+- **Live wallpaper**: twelve animated wallpapers in three groups (Abstract, Nature, Space), with a Calm / Normal / Lively speed setting, or a video of your choice. It pauses when the desktop is covered, the screen is locked or (optionally) the PC runs on battery.
+- **Photo wallpaper**: one photo, or a folder of photos that changes every 5 minutes, 30 minutes, 1 hour or 1 day, in order or shuffled. Windows shows and changes the photos itself, so this costs nothing and keeps working when WinMacDock is closed. Choosing a photo replaces any slideshow set in Windows Settings.
 - **Several displays**: every display gets the menu bar and wallpaper; the Dock follows the pointer to the display you use.
 
 ## Starting with Windows

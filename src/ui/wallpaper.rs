@@ -39,12 +39,15 @@ pub const SCENES: &[(&str, &str, &str)] = &[
     ("aurora", "Aurora", "Abstract"),
     ("dunes", "Dunes", "Abstract"),
     ("tide", "Tide", "Abstract"),
+    ("silk", "Silk", "Abstract"),
     ("borealis", "Northern Lights", "Nature"),
     ("ocean", "Ocean Sunset", "Nature"),
     ("mountains", "Misty Mountains", "Nature"),
+    ("desert", "Desert Night", "Nature"),
     ("nebula", "Nebula", "Space"),
     ("galaxy", "Galaxy", "Space"),
     ("planet", "Planet", "Space"),
+    ("eclipse", "Eclipse", "Space"),
 ];
 
 /// Program branch in wallpaper.hlsl for a scene.
@@ -56,6 +59,9 @@ fn scene_id(name: &str) -> f32 {
         "borealis" => 4.0,
         "ocean" => 5.0,
         "mountains" => 6.0,
+        "silk" => 7.0,
+        "desert" => 8.0,
+        "eclipse" => 9.0,
         _ => 0.0,
     }
 }
@@ -70,6 +76,9 @@ pub fn palette(name: &str) -> [[f32; 4]; 4] {
         "borealis" => [[0.0, 0.01, 0.03, 1.0], [0.02, 0.07, 0.10, 1.0], [0.10, 1.0, 0.55, 1.0], [0.60, 0.25, 0.90, 1.0]],
         "ocean" => [[0.15, 0.15, 0.40, 1.0], [0.85, 0.40, 0.45, 1.0], [1.0, 0.60, 0.30, 1.0], [0.05, 0.07, 0.20, 1.0]],
         "mountains" => [[0.45, 0.55, 0.75, 1.0], [0.98, 0.80, 0.65, 1.0], [0.35, 0.40, 0.55, 1.0], [0.10, 0.12, 0.20, 1.0]],
+        "silk" => [[0.02, 0.02, 0.06, 1.0], [0.20, 0.10, 0.45, 1.0], [0.30, 0.75, 1.0, 1.0], [1.0, 0.45, 0.75, 1.0]],
+        "desert" => [[0.02, 0.03, 0.10, 1.0], [0.10, 0.12, 0.28, 1.0], [0.62, 0.48, 0.40, 1.0], [0.95, 0.93, 0.85, 1.0]],
+        "eclipse" => [[0.005, 0.005, 0.015, 1.0], [0.55, 0.35, 0.20, 1.0], [1.0, 0.92, 0.80, 1.0], [1.0, 0.30, 0.20, 1.0]],
         // "aurora"
         _ => [[0.05, 0.06, 0.25, 1.0], [0.10, 0.34, 0.86, 1.0], [0.86, 0.26, 0.56, 1.0], [1.00, 0.63, 0.30, 1.0]],
     }

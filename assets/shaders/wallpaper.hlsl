@@ -2,6 +2,7 @@
 // `scene`; each scene takes its colours from c0..c3.
 //   0 flow (aurora / dunes / tide)   1 nebula   2 galaxy   3 planet
 //   4 northern lights                 5 ocean sunset        6 misty mountains
+//   7 silk                            8 desert night        9 eclipse
 
 cbuffer Params : register(b0)
 {
@@ -283,6 +284,72 @@ float3 mountains(float2 p, float t)
 
 // ------------------------------------------------------------------- main
 
+// Soft ribbons of light drifting over a dark gradient.
+float3 silk(float2 p, float t)
+{
+    float3 col = lerp(c0.rgb, c1.rgb * 0.35, smoothstep(-0.6, 0.6, p.y + 0.2 * p.x));
+    for (int k = 0; k < 5; k++)
+    {
+        float fk = k;
+        float x = p.x * (1.1 + 0.15 * fk);
+        float y = 0.28 * sin(x * 1.3 + t * (0.05 + 0.012 * fk) + fk * 1.9)
+                + 0.12 * sin(x * 2.7 - t * 0.07 + fk * 4.1)
+                + 0.1 * (fbm(float2(x * 0.6 + fk * 3.0, t * 0.03)) - 0.5)
+                + (fk - 2.0) * 0.07;
+        float d = abs(p.y - y);
+        float w = 0.012 + 0.03 * (0.5 + 0.5 * sin(x * 0.9 + fk + t * 0.04));
+        float glow = exp(-d / w) * 0.55 + exp(-d * d * 40.0) * 0.12;
+        float3 tint = lerp(c2.rgb, c3.rgb, 0.5 + 0.5 * sin(fk * 1.7 + x * 0.6 + t * 0.03));
+        col += tint * glow * (0.7 - 0.08 * fk);
+    }
+    return col;
+}
+
+// Moonlit dunes under a starry sky.
+float3 desert(float2 p, float t)
+{
+    float y = p.y;
+    float3 col = lerp(c1.rgb, c0.rgb, smoothstep(-0.25, 0.5, y));
+    col += starfield(p + float2(t * 0.0015, 0.0), t) * smoothstep(-0.15, 0.25, y);
+    float2 moon = float2(0.45 * aspect * 0.5, 0.28);
+    float dm = length(p - moon);
+    col += c3.rgb * (0.08 * exp(-dm * 6.0) + 0.04 * exp(-dm * 2.0));
+    float disc = smoothstep(0.052, 0.048, dm);
+    float shade = 0.85 + 0.15 * vnoise((p - moon) * 40.0);
+    col = lerp(col, c3.rgb * shade, disc);
+    // Three dune ridges, nearer ones darker; the sand catches a little moonlight.
+    for (int k = 0; k < 3; k++)
+    {
+        float fk = k;
+        float x = p.x * (1.0 + 0.6 * fk) + fk * 5.0 + t * 0.002 * (fk + 1.0);
+        float ridge = -0.08 - 0.11 * fk + 0.06 * sin(x * 1.6) + 0.035 * sin(x * 3.1 + 1.0) + 0.02 * (fbm(float2(x * 1.5, fk)) - 0.5);
+        float slope = cos(x * 1.6) * 0.1 + cos(x * 3.1 + 1.0) * 0.11;
+        float3 sand = c2.rgb * (0.55 - 0.15 * fk) * (0.75 + 0.6 * saturate(slope + 0.1));
+        sand *= 0.8 + 0.2 * smoothstep(ridge - 0.25, ridge, y);
+        col = lerp(col, sand, smoothstep(ridge + 0.002, ridge - 0.002, y));
+    }
+    return col;
+}
+
+// A total eclipse: a dark disc ringed by a slowly stirring corona.
+float3 eclipse(float2 p, float t)
+{
+    float3 col = c0.rgb + starfield(p, t) * 0.8;
+    float r = length(p);
+    float a = atan2(p.y, p.x);
+    float R = 0.17;
+    float2 q = float2(cos(a), sin(a));
+    float streams = fbm(q * 2.5 + float2(t * 0.01, -t * 0.008)) * 0.7 + fbm(q * 7.0 - t * 0.015) * 0.3;
+    float fall = exp(-(r - R) * (9.0 - 4.0 * streams));
+    float corona = (r > R) ? fall * (0.45 + 0.9 * streams) : 0.0;
+    col += lerp(c1.rgb, c2.rgb, saturate(fall * 1.4)) * corona;
+    // Bright thin inner ring and a red rim where the disc meets the light.
+    col += c2.rgb * 1.3 * exp(-abs(r - R) * 160.0);
+    col += c3.rgb * 0.6 * exp(-abs(r - R * 1.01) * 90.0) * (0.6 + 0.4 * sin(a * 3.0 + t * 0.05));
+    col = lerp(col, c0.rgb * 0.3, smoothstep(R + 0.002, R - 0.002, r));
+    return col;
+}
+
 float4 ps_main(VsOut i) : SV_Target
 {
     // Centred, y up, 1.0 = viewport height.
@@ -301,6 +368,12 @@ float4 ps_main(VsOut i) : SV_Target
         col = ocean(p, time);
     else if (sc == 6)
         col = mountains(p, time);
+    else if (sc == 7)
+        col = silk(p, time);
+    else if (sc == 8)
+        col = desert(p, time);
+    else if (sc == 9)
+        col = eclipse(p, time);
     else
         col = flow(i.uv, time);
 

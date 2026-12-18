@@ -612,6 +612,11 @@ impl App {
                 wp.shutdown();
             }
             self.wallpaper = Wallpaper::new(&self.cx);
+            // Windows shows (and rotates) photos itself; only tell it when they change.
+            let w = &self.cx.cfg.wallpaper;
+            if !all && w.mode == "photo" && !w.photo.is_empty() {
+                crate::win::photo::apply(w.photo.clone(), w.photo_minutes, w.photo_shuffle);
+            }
             if self.wallpaper.is_some() {
                 unsafe {
                     SetTimer(Some(self.cx.main), TIMER_WALLPAPER, wallpaper::ACTIVE_MS, None);

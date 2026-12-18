@@ -27,6 +27,8 @@ pub const CLASS: PCWSTR = w!("WinMacDockSettings");
 pub const WM_APP_PICKED: u32 = WM_APP + 11;
 const PICK_APP: u32 = 1;
 const PICK_VIDEO: u32 = 2;
+const PICK_PHOTO: u32 = 3;
+const PICK_FOLDER: u32 = 4;
 
 const W: f32 = 800.0;
 const H: f32 = 540.0;
@@ -226,6 +228,11 @@ impl Settings {
             PICK_VIDEO => {
                 cx.cfg.wallpaper.video = path;
                 cx.cfg.wallpaper.mode = "video".into();
+                cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
+            }
+            PICK_PHOTO | PICK_FOLDER => {
+                cx.cfg.wallpaper.photo = path;
+                cx.cfg.wallpaper.mode = "photo".into();
                 cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
             }
             _ => {}
@@ -653,13 +660,16 @@ fn wallpaper(ui: &mut Ui, f: &mut Form) {
     let mode = match ui.cx.cfg.wallpaper.mode.as_str() {
         "shader" => 1,
         "video" => 2,
+        "photo" => 3,
         _ => 0,
     };
-    if let Some(i) = ui.segmented(rect(g.right - 284.0 * s, cy - 14.0 * s, 270.0 * s, 28.0 * s), &["Off", "Animated", "Video"], mode) {
+    if let Some(i) = ui.segmented(rect(g.right - 354.0 * s, cy - 14.0 * s, 340.0 * s, 28.0 * s), &["Off", "Animated", "Video", "Photo"], mode) {
         if i == 2 && ui.cx.cfg.wallpaper.video.is_empty() {
             pick_file(ui.cx.main, PICK_VIDEO);
+        } else if i == 3 && ui.cx.cfg.wallpaper.photo.is_empty() {
+            pick_file(ui.cx.main, PICK_FOLDER);
         } else {
-            ui.cx.cfg.wallpaper.mode = ["off", "shader", "video"][i].into();
+            ui.cx.cfg.wallpaper.mode = ["off", "shader", "video", "photo"][i].into();
             ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
         }
     }
@@ -723,6 +733,8 @@ fn wallpaper(ui: &mut Ui, f: &mut Form) {
         pick_file(ui.cx.main, PICK_VIDEO);
     }
 
+    photos(ui, f);
+
     let g = f.group(ui, 1, 44.0);
     let mut v = ui.cx.cfg.wallpaper.pause_on_battery;
     if switch_row(ui, &g, 0, "Pause while on battery power", &mut v) {
@@ -730,6 +742,48 @@ fn wallpaper(ui: &mut Ui, f: &mut Form) {
         ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
     }
     f.note(ui, "The wallpaper also pauses whenever a window covers the whole screen.");
+}
+
+/// Photo wallpaper: a picture or a folder; Windows rotates the folder itself.
+fn photos(ui: &mut Ui, f: &mut Form) {
+    let s = ui.s();
+    f.caption(ui, "Photo wallpaper");
+    let path = ui.cx.cfg.wallpaper.photo.clone();
+    let folder = std::path::Path::new(&path).is_dir();
+    let g = f.group(ui, if folder { 3 } else { 1 }, 52.0);
+    let name = path.rsplit('\\').next().unwrap_or(&path);
+    let shown = match () {
+        _ if path.is_empty() => "No photo chosen".to_string(),
+        _ if folder => format!("{name} · {} photos", crate::win::photo::count(&path)),
+        _ => name.to_string(),
+    };
+    ui.label(&shown, 13.0, 400, rect(g.left + 14.0 * s, g.top, g.right - g.left - 270.0 * s, 52.0 * s), -1);
+    if ui.button(rect(g.right - 254.0 * s, g.top + 12.0 * s, 120.0 * s, 28.0 * s), "Choose Folder…", false) {
+        pick_file(ui.cx.main, PICK_FOLDER);
+    }
+    if ui.button(rect(g.right - 124.0 * s, g.top + 12.0 * s, 110.0 * s, 28.0 * s), "Choose Photo…", false) {
+        pick_file(ui.cx.main, PICK_PHOTO);
+    }
+    if !folder {
+        return;
+    }
+    let cy = row_label(ui, &g, 1, 52.0, "Change picture every");
+    const MINUTES: [u32; 4] = [5, 30, 60, 1440];
+    let w = &ui.cx.cfg.wallpaper;
+    let cur = MINUTES.iter().position(|m| *m >= w.photo_minutes).unwrap_or(3);
+    if let Some(i) = ui.segmented(rect(g.right - 304.0 * s, cy - 14.0 * s, 290.0 * s, 28.0 * s), &["5 min", "30 min", "1 hour", "1 day"], cur) {
+        ui.cx.cfg.wallpaper.photo_minutes = MINUTES[i];
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
+    }
+    let cy = row_label(ui, &g, 2, 52.0, "Shuffle");
+    let shuffle = ui.cx.cfg.wallpaper.photo_shuffle;
+    if ui.switch(g.right - 182.0 * s, cy - 11.0 * s, shuffle) {
+        ui.cx.cfg.wallpaper.photo_shuffle = !shuffle;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
+    }
+    if ui.button(rect(g.right - 114.0 * s, cy - 14.0 * s, 100.0 * s, 28.0 * s), "Next Photo", false) {
+        crate::win::photo::next();
+    }
 }
 
 // ----------------------------------------------------------------- dialogs
@@ -741,17 +795,21 @@ fn pick_file(main: HWND, purpose: u32) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let result = (|| -> windows::core::Result<String> {
             let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            let (title, filters): (PCWSTR, Vec<(PCWSTR, PCWSTR)>) = if purpose == PICK_APP {
-                (w!("Choose an app to keep in the Dock"), vec![(w!("Apps and shortcuts"), w!("*.exe;*.lnk"))])
-            } else {
-                (w!("Choose a video for the wallpaper"), vec![(w!("Videos"), w!("*.mp4;*.mov;*.m4v;*.wmv;*.mkv"))])
+            let (title, filters): (PCWSTR, Vec<(PCWSTR, PCWSTR)>) = match purpose {
+                PICK_APP => (w!("Choose an app to keep in the Dock"), vec![(w!("Apps and shortcuts"), w!("*.exe;*.lnk"))]),
+                PICK_PHOTO => (w!("Choose a photo for the wallpaper"), vec![(w!("Pictures"), w!("*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.jfif;*.heic;*.webp"))]),
+                PICK_FOLDER => (w!("Choose a folder of photos for the wallpaper"), vec![]),
+                _ => (w!("Choose a video for the wallpaper"), vec![(w!("Videos"), w!("*.mp4;*.mov;*.m4v;*.wmv;*.mkv"))]),
             };
-            let specs: Vec<COMDLG_FILTERSPEC> = filters.iter().map(|(n, p)| COMDLG_FILTERSPEC { pszName: *n, pszSpec: *p }).collect();
-            dlg.SetFileTypes(&specs)?;
+            if !filters.is_empty() {
+                let specs: Vec<COMDLG_FILTERSPEC> = filters.iter().map(|(n, p)| COMDLG_FILTERSPEC { pszName: *n, pszSpec: *p }).collect();
+                dlg.SetFileTypes(&specs)?;
+            }
             dlg.SetTitle(title)?;
             // Shortcuts should come back as the .lnk itself, not their target.
             let opts = dlg.GetOptions()?;
-            dlg.SetOptions(opts | FOS_NODEREFERENCELINKS | FOS_FILEMUSTEXIST)?;
+            let pick = if purpose == PICK_FOLDER { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
+            dlg.SetOptions(opts | FOS_NODEREFERENCELINKS | pick)?;
             dlg.Show(None)?;
             let item = dlg.GetResult()?;
             let p = item.GetDisplayName(SIGDN_FILESYSPATH)?;

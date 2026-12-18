@@ -173,7 +173,7 @@ pub struct TrafficCfg {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct WallpaperCfg {
-    /// "off", "shader" or "video".
+    /// "off", "shader", "video" or "photo".
     pub mode: String,
     /// Built-in shader name: "aurora", "dunes" or "tide".
     pub shader: String,
@@ -182,6 +182,11 @@ pub struct WallpaperCfg {
     pub pause_on_battery: bool,
     /// How fast animated wallpapers move: 1 = very calm, 5 = normal, 12 = lively.
     pub speed: f32,
+    /// Photo mode: a picture, or a folder of pictures to rotate through.
+    pub photo: String,
+    /// Minutes between pictures when `photo` is a folder.
+    pub photo_minutes: u32,
+    pub photo_shuffle: bool,
 }
 
 impl Default for Config {
@@ -235,7 +240,16 @@ impl Default for TrafficCfg {
 
 impl Default for WallpaperCfg {
     fn default() -> Self {
-        Self { mode: "shader".into(), shader: "aurora".into(), video: String::new(), pause_on_battery: true, speed: 5.0 }
+        Self {
+            mode: "shader".into(),
+            shader: "aurora".into(),
+            video: String::new(),
+            pause_on_battery: true,
+            speed: 5.0,
+            photo: String::new(),
+            photo_minutes: 30,
+            photo_shuffle: true,
+        }
     }
 }
 
