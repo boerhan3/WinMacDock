@@ -768,6 +768,11 @@ fn wallpaper(ui: &mut Ui, f: &mut Form) {
             col = 0;
             f.caption(ui, grp);
         }
+        if col == 3 {
+            // Three to a row; a larger group goes on.
+            f.y += th + 36.0 * s;
+            col = 0;
+        }
         let r = rect(f.x + col as f32 * (tw + 14.0 * s), f.y, tw, th);
         col += 1;
         match preview(ui.cx, key, tw.round() as u32, th.round() as u32) {

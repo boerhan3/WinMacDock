@@ -310,6 +310,8 @@ impl MenuBar {
         if let SysEvent::Media(m) = &ev {
             // Asked every two seconds for the notch: nothing to do when it is the same.
             if *m == self.sys.media {
+                // Only how far into the song it is.
+                self.sys.media = m.clone();
                 return;
             }
             self.notch.changed();

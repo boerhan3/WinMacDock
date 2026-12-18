@@ -1,6 +1,7 @@
 //! The notch: a black island hanging from the middle of the menu bar that
 //! shows what is playing. Resting the pointer on it opens it into a small
-//! panel with the cover, the title and the playback buttons.
+//! panel with the cover, the title, the time line and the playback buttons.
+//! When the song changes it widens for a moment to show the new title.
 //!
 //! It is a window of its own, owned by the bar. While closed the window is
 //! exactly the notch; it grows to the panel's size only while that is open
@@ -20,26 +21,46 @@ use crate::render::gfx::Surface;
 use crate::util::{lp_x, lp_y, rect, rgba, WM_MOUSELEAVE};
 use crate::win::sysctl::{Art, Job, MediaCmd, MediaInfo};
 
-/// Moves the level bars while something plays.
+/// Moves the level bars (and the time line) while something plays.
 const TIMER_BARS: usize = 41;
 /// Opens the notch once the pointer has rested on it.
 const TIMER_HOVER: usize = 42;
+/// Closes it a moment after the pointer left, so a slip does not.
+const TIMER_LEAVE: usize = 43;
+/// Ends the look at a new song's title.
+const TIMER_PEEK: usize = 44;
 
 /// Sizes in logical pixels.
 const CLOSED_W: f32 = 176.0;
+const PEEK_W: f32 = 320.0;
 const OPEN_W: f32 = 348.0;
+/// The panel without and with a time line.
 const OPEN_H: f32 = 136.0;
+const OPEN_H_TIMED: f32 = 156.0;
+/// Radius of the curves that join the notch to the screen edge.
+const EAR: f32 = 7.0;
 const BARS: usize = 4;
+
+/// How large the window is: just the notch, the wider notch, or the panel.
+#[derive(Clone, Copy, PartialEq)]
+enum Size {
+    Closed,
+    Peek,
+    Open,
+}
 
 pub struct Notch {
     hwnd: HWND,
     surf: Option<Surface>,
     shown: bool,
-    /// The window has the open panel's size (else the closed notch's).
-    big: bool,
+    size: Size,
     /// 0 closed, 1 open.
     open: Spring,
     want_open: bool,
+    /// 0 usual width, 1 widened to show a new title.
+    peek: Spring,
+    /// The song the notch last showed.
+    song: Option<String>,
     tracking: bool,
     /// The playback button under the pointer.
     hover: Option<usize>,
@@ -54,17 +75,37 @@ pub struct Notch {
     anchor: (i32, i32, i32),
 }
 
-/// The three playback buttons of the open panel, in window pixels.
-fn buttons(s: f32) -> [D2D_RECT_F; 3] {
+/// A song has a time line when its player tells its length.
+fn timed(m: &MediaInfo) -> bool {
+    m.len > 1.0
+}
+
+/// The three playback buttons of the open panel, from the panel's left edge.
+fn buttons(s: f32, timed: bool) -> [D2D_RECT_F; 3] {
     let (w, size, gap) = (OPEN_W * s, 34.0 * s, 14.0 * s);
     let x0 = (w - size * 3.0 - gap * 2.0) / 2.0;
-    std::array::from_fn(|i| rect(x0 + i as f32 * (size + gap), 90.0 * s, size, size))
+    let y = if timed { 110.0 } else { 90.0 } * s;
+    std::array::from_fn(|i| rect(x0 + i as f32 * (size + gap), y, size, size))
+}
+
+/// The time line's track: left, right and middle height, from the panel's left edge.
+fn track(s: f32) -> (f32, f32, f32) {
+    (58.0 * s, (OPEN_W - 58.0) * s, 92.0 * s)
 }
 
 /// Height of level bar `i` (0..1) at `phase`; they move out of step.
 fn level(i: usize, phase: f32) -> f32 {
     let p = phase * (1.0 + i as f32 * 0.37) + i as f32 * 1.9;
     0.25 + 0.75 * (0.5 + 0.5 * p.sin()) * (0.6 + 0.4 * (p * 0.43).cos().abs())
+}
+
+/// Seconds as "3:07" (or "1:02:03").
+fn clock(secs: f32) -> String {
+    let t = secs.max(0.0) as u32;
+    match t / 3600 {
+        0 => format!("{}:{:02}", t / 60, t % 60),
+        h => format!("{h}:{:02}:{:02}", t / 60 % 60, t % 60),
+    }
 }
 
 impl Notch {
@@ -74,9 +115,11 @@ impl Notch {
             hwnd,
             surf: None,
             shown: false,
-            big: false,
+            size: Size::Closed,
             open: Spring::new(0.0, 380.0, 30.0),
             want_open: false,
+            peek: Spring::new(0.0, 300.0, 30.0),
+            song: None,
             tracking: false,
             hover: None,
             art_src: None,
@@ -102,9 +145,20 @@ impl Notch {
         self.dirty = true;
     }
 
+    /// The window size the present state calls for.
+    fn wanted(&self) -> Size {
+        if self.want_open || self.open.active() || self.open.v > 0.001 {
+            Size::Open
+        } else if self.peek.target > 0.0 || self.peek.active() || self.peek.v > 0.001 {
+            Size::Peek
+        } else {
+            Size::Closed
+        }
+    }
+
     pub fn needs_frame(&self) -> bool {
-        // One more frame after closing: it gives the window its small size back.
-        self.dirty || self.open.active() || (self.big && !self.want_open)
+        // A frame after closing gives the window its small size back.
+        self.dirty || self.open.active() || self.peek.active() || (self.shown && self.size != self.wanted())
     }
 
     fn hide(&mut self) {
@@ -113,10 +167,13 @@ impl Notch {
             self.want_open = false;
             self.hover = None;
             self.open.snap(0.0);
+            self.peek.snap(0.0);
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
+                let _ = KillTimer(Some(self.hwnd), TIMER_PEEK);
             }
         }
+        self.song = None;
         self.tick_bars(false);
     }
 
@@ -138,7 +195,10 @@ impl Notch {
             self.want_open = open;
             self.dirty = true;
         }
-        if !open {
+        if open {
+            // The panel says more than the look at the title did.
+            self.peek.set(0.0);
+        } else {
             self.hover = None;
         }
     }
@@ -148,6 +208,9 @@ impl Notch {
             return None;
         }
         let s = cx.s;
+        let has_time = media.as_ref().is_some_and(timed);
+        // Pointer positions from the panel's left edge (the window is wider by the ears).
+        let (x, y) = (lp_x(lp) as f32 - EAR * s, lp_y(lp) as f32);
         match msg {
             WM_MOUSEMOVE => {
                 if !self.tracking {
@@ -157,19 +220,25 @@ impl Notch {
                         let _ = TrackMouseEvent(&mut tme);
                     }
                 }
-                let (x, y) = (lp_x(lp) as f32, lp_y(lp) as f32);
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_LEAVE);
+                }
                 if !self.want_open {
-                    // On the closed notch (which sits in the middle of a window
-                    // that may still be large while it closes).
-                    let half = CLOSED_W * s / 2.0;
-                    let mid = if self.big { OPEN_W * s / 2.0 } else { half };
-                    if (x - mid).abs() <= half && y <= self.anchor.2 as f32 {
+                    // On the notch itself, which sits in the middle of a window
+                    // that may still be large while it closes.
+                    let body = match self.size {
+                        Size::Closed => CLOSED_W,
+                        Size::Peek => PEEK_W,
+                        Size::Open => OPEN_W,
+                    } * s;
+                    let half = lerp(CLOSED_W, PEEK_W, self.peek.v.clamp(0.0, 1.0)) * s / 2.0;
+                    if (x - body / 2.0).abs() <= half && y <= self.anchor.2 as f32 {
                         unsafe {
                             SetTimer(Some(hwnd), TIMER_HOVER, 140, None);
                         }
                     }
                 } else {
-                    let hover = buttons(s).iter().position(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom);
+                    let hover = buttons(s, has_time).iter().position(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom);
                     if hover != self.hover {
                         self.hover = hover;
                         self.dirty = true;
@@ -181,8 +250,8 @@ impl Notch {
                 self.tracking = false;
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_HOVER);
+                    SetTimer(Some(hwnd), TIMER_LEAVE, 220, None);
                 }
-                self.set_open(false);
                 Some(LRESULT(0))
             }
             WM_TIMER if wp.0 == TIMER_HOVER => {
@@ -194,12 +263,30 @@ impl Notch {
                 }
                 Some(LRESULT(0))
             }
+            WM_TIMER if wp.0 == TIMER_LEAVE => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_LEAVE);
+                }
+                if !self.tracking {
+                    self.set_open(false);
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == TIMER_PEEK => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_PEEK);
+                }
+                self.peek.set(0.0);
+                self.dirty = true;
+                Some(LRESULT(0))
+            }
             WM_TIMER if wp.0 == TIMER_BARS => {
                 self.phase += 0.55;
                 self.dirty = true;
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
+                let (t0, t1, ty) = track(s);
                 if !self.want_open {
                     // A tap (touch has no hover) opens it too.
                     self.set_open(true);
@@ -208,8 +295,17 @@ impl Notch {
                     cx.sys.send(Job::Media2(cmd));
                     if let (MediaCmd::PlayPause, Some(m)) = (cmd, media.as_mut()) {
                         // Show the answer at once; the player confirms shortly.
+                        m.pos = m.now();
+                        m.read_at = Some(std::time::Instant::now());
                         m.playing = !m.playing;
                     }
+                    self.dirty = true;
+                } else if let Some(m) = media.as_mut().filter(|_| has_time && (y - ty).abs() <= 10.0 * s && x >= t0 - 4.0 * s && x <= t1 + 4.0 * s) {
+                    // A click on the time line jumps there.
+                    let to = ((x - t0) / (t1 - t0)).clamp(0.0, 1.0) * m.len;
+                    cx.sys.send(Job::MediaSeek(to));
+                    m.pos = to;
+                    m.read_at = Some(std::time::Instant::now());
                     self.dirty = true;
                 }
                 Some(LRESULT(0))
@@ -225,19 +321,42 @@ impl Notch {
             return;
         };
         let s = cx.s;
+
+        // A new song: widen for a moment to show its title.
+        if self.song.as_deref() != Some(m.title.as_str()) {
+            self.song = Some(m.title.clone());
+            if !self.want_open {
+                self.peek.set(1.0);
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_PEEK, 3200, None);
+                }
+            }
+        }
+
         self.open.set(if self.want_open { 1.0 } else { 0.0 });
         if !cx.animate {
             self.open.snap(self.open.target);
+            self.peek.snap(self.peek.target);
         }
         self.open.tick(dt);
+        self.peek.tick(dt);
         let t = self.open.v.clamp(0.0, 1.0);
+        let pk = self.peek.v.clamp(0.0, 1.0);
+        let has_time = timed(m);
+        let open_h = if has_time { OPEN_H_TIMED } else { OPEN_H } * s;
 
-        // The window: the panel's size while open or moving, else the notch's.
+        // The window: as large as the state needs, never larger.
         let (mid_x, top, bar_h) = self.anchor;
-        let big = self.want_open || self.open.active() || t > 0.001;
-        let (ww, wh) = if big { ((OPEN_W * s).ceil() as i32, (OPEN_H * s).ceil() as i32) } else { ((CLOSED_W * s).ceil() as i32, bar_h) };
-        if big != self.big || !self.shown || self.surf.as_ref().is_none_or(|f| f.w != ww as u32 || f.h != wh as u32) {
-            self.big = big;
+        let size = self.wanted();
+        let ear = EAR * s;
+        let (bw_, bh_) = match size {
+            Size::Closed => (CLOSED_W * s, bar_h as f32),
+            Size::Peek => (PEEK_W * s, bar_h as f32),
+            Size::Open => (OPEN_W * s, OPEN_H_TIMED * s),
+        };
+        let (ww, wh) = ((bw_ + ear * 2.0).ceil() as i32, bh_.ceil() as i32);
+        if size != self.size || !self.shown || self.surf.as_ref().is_none_or(|f| f.w != ww as u32 || f.h != wh as u32) {
+            self.size = size;
             unsafe {
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), mid_x - ww / 2, top, ww, wh, SWP_NOACTIVATE);
             }
@@ -255,16 +374,24 @@ impl Notch {
 
         let Some(surf) = &self.surf else { return };
         let (ww, wh) = (ww as f32, wh as f32);
-        let w = lerp(CLOSED_W * s, OPEN_W * s, t).min(ww);
-        let h = lerp(bar_h as f32, OPEN_H * s, t).min(wh);
+        let closed_w = lerp(CLOSED_W, PEEK_W, pk) * s;
+        let w = lerp(closed_w, OPEN_W * s, t).min(ww - ear * 2.0);
+        let h = lerp(bar_h as f32, open_h, t).min(wh);
         let radius = lerp(10.0 * s, 24.0 * s, t);
         let x0 = (ww - w) / 2.0;
         let black = rgba(0.0, 0.0, 0.0, 1.0);
         let white = |a: f32| rgba(1.0, 1.0, 1.0, a);
+        let tint = m.art.as_ref().map_or([1.0; 3], |a| a.tint);
+        let accent = |a: f32| rgba(tint[0], tint[1], tint[2], a);
 
         surf.begin(&cx.gfx);
         // Square at the top (it hangs from the screen edge), round below.
         cx.gfx.fill_rrect(rect(x0, -radius, w, h + radius), radius, black);
+        // The ears: the notch flows out of the edge instead of meeting it at a corner.
+        cx.gfx.fill_rect(rect(x0 - ear, 0.0, ear, ear), black);
+        cx.gfx.punch_circle(x0 - ear, ear, ear);
+        cx.gfx.fill_rect(rect(x0 + w, 0.0, ear, ear), black);
+        cx.gfx.punch_circle(x0 + w + ear, ear, ear);
         cx.gfx.push_clip(rect(x0, 0.0, w, h));
 
         // Closed: a small cover on the left, the level bars on the right.
@@ -300,14 +427,23 @@ impl Notch {
         for i in 0..BARS {
             let lv = if m.playing { level(i, self.phase) } else { 0.22 };
             let hh = (max_h * lv).max(bw);
-            cx.gfx.fill_rrect(rect(bx + i as f32 * (bw + gap), by - hh / 2.0, bw, hh), bw / 2.0, white(if m.playing { 0.9 } else { 0.45 }));
+            let c = if m.playing { accent(0.95) } else { white(0.45) };
+            cx.gfx.fill_rrect(rect(bx + i as f32 * (bw + gap), by - hh / 2.0, bw, hh), bw / 2.0, c);
         }
 
         if closed > 0.0 {
             let tx = ax + small + 8.0 * s;
             let room = bx - 8.0 * s - tx;
             if room > 20.0 * s {
-                cx.gfx.text(&m.title, 11.5 * s, 500, rect(tx, 0.0, room, bh), -1, white(0.85 * closed));
+                // Widened for a new song there is room for the artist too.
+                let both;
+                let text = if pk > 0.5 && !m.artist.is_empty() {
+                    both = format!("{} — {}", m.title, m.artist);
+                    both.as_str()
+                } else {
+                    m.title.as_str()
+                };
+                cx.gfx.text(text, 11.5 * s, 500, rect(tx, 0.0, room, bh), -1, white(0.85 * closed));
             }
         }
         if opened > 0.0 {
@@ -316,8 +452,20 @@ impl Notch {
             cx.gfx.text(&m.title, 14.0 * s, 600, rect(tx, 20.0 * s, room, 22.0 * s), -1, white(0.96 * opened));
             let artist = if m.artist.is_empty() { "Now playing" } else { m.artist.as_str() };
             cx.gfx.text(artist, 12.5 * s, 400, rect(tx, 43.0 * s, room, 20.0 * s), -1, white(0.6 * opened));
+
+            if has_time {
+                let (t0, t1, ty) = track(s);
+                let now = m.now();
+                let done = (now / m.len).clamp(0.0, 1.0);
+                let th = 4.0 * s;
+                cx.gfx.fill_rrect(rect(x0 + t0, ty - th / 2.0, t1 - t0, th), th / 2.0, white(0.2 * opened));
+                cx.gfx.fill_rrect(rect(x0 + t0, ty - th / 2.0, ((t1 - t0) * done).max(th), th), th / 2.0, accent(0.95 * opened));
+                cx.gfx.text(&clock(now), 10.5 * s, 400, rect(x0 + 10.0 * s, ty - 9.0 * s, t0 - 18.0 * s, 18.0 * s), 1, white(0.6 * opened));
+                cx.gfx.text(&format!("-{}", clock(m.len - now)), 10.5 * s, 400, rect(x0 + t1 + 8.0 * s, ty - 9.0 * s, t0 - 18.0 * s, 18.0 * s), -1, white(0.6 * opened));
+            }
+
             let glyphs = ['\u{E892}', if m.playing { '\u{E769}' } else { '\u{E768}' }, '\u{E893}'];
-            for (i, b) in buttons(s).iter().enumerate() {
+            for (i, b) in buttons(s, has_time).iter().enumerate() {
                 let b = rect(x0 + b.left, b.top, b.right - b.left, b.bottom - b.top);
                 if self.hover == Some(i) {
                     cx.gfx.fill_circle((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0, 17.0 * s, white(0.16 * opened));
@@ -332,6 +480,41 @@ impl Notch {
             self.shown = true;
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_reads_like_a_clock() {
+        assert_eq!(clock(0.0), "0:00");
+        assert_eq!(clock(187.9), "3:07");
+        assert_eq!(clock(3723.0), "1:02:03");
+        assert_eq!(clock(-4.0), "0:00");
+    }
+
+    #[test]
+    fn the_panel_holds_its_controls() {
+        for timed in [false, true] {
+            let h = if timed { OPEN_H_TIMED } else { OPEN_H };
+            for b in buttons(1.0, timed) {
+                assert!(b.left >= 0.0 && b.right <= OPEN_W && b.bottom <= h - 8.0);
+            }
+        }
+        let (t0, t1, ty) = track(1.0);
+        assert!(t0 > 0.0 && t1 < OPEN_W && ty + 10.0 < buttons(1.0, true)[0].top + 4.0);
+    }
+
+    #[test]
+    fn level_bars_stay_in_range() {
+        for i in 0..BARS {
+            for k in 0..200 {
+                let v = level(i, k as f32 * 0.55);
+                assert!((0.0..=1.0).contains(&v));
             }
         }
     }

@@ -87,6 +87,16 @@ impl Gfx {
         unsafe { self.dc.FillEllipse(&e, self.brush(c)) }
     }
 
+    /// Make a disc fully transparent again (cuts a round bite out of what was drawn).
+    pub fn punch_circle(&self, cx: f32, cy: f32, radius: f32) {
+        let e = D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: cx, Y: cy }, radiusX: radius, radiusY: radius };
+        unsafe {
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.dc.FillEllipse(&e, self.brush(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
     pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: D2D1_COLOR_F) {
         use windows_numerics::Vector2;
         unsafe {

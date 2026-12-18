@@ -50,6 +50,8 @@ pub enum Job {
     SetRadio(RadioSel, bool),
     Media,
     Media2(MediaCmd),
+    /// Jump to this many seconds into the song.
+    MediaSeek(f32),
     Wifi { scan: bool },
     WifiConnect(WifiNet, Option<String>),
     Bluetooth,
@@ -63,6 +65,8 @@ pub enum Job {
 pub struct Art {
     pub side: u32,
     pub pixels: Vec<u8>,
+    /// The cover's own colour, made bright enough to draw with on black.
+    pub tint: [f32; 3],
 }
 
 #[derive(Clone, Default)]
@@ -71,6 +75,18 @@ pub struct MediaInfo {
     pub artist: String,
     pub playing: bool,
     pub art: Option<Arc<Art>>,
+    /// Seconds into the song when it was read, and its length (0: unknown).
+    pub pos: f32,
+    pub len: f32,
+    pub read_at: Option<std::time::Instant>,
+}
+
+impl MediaInfo {
+    /// Seconds into the song now.
+    pub fn now(&self) -> f32 {
+        let ahead = if self.playing { self.read_at.map_or(0.0, |t| t.elapsed().as_secs_f32()) } else { 0.0 };
+        (self.pos + ahead).clamp(0.0, self.len.max(0.0))
+    }
 }
 
 impl PartialEq for MediaInfo {
@@ -169,6 +185,13 @@ fn run(rx: Receiver<Job>, main: HWND) {
                 Job::Media2(cmd) => {
                     media_cmd(&mut st, cmd);
                     std::thread::sleep(std::time::Duration::from_millis(350));
+                    post(SysEvent::Media(read_media(&mut st)));
+                }
+                Job::MediaSeek(secs) => {
+                    if let Some(session) = manager(&mut st).and_then(|m| m.GetCurrentSession().ok()) {
+                        let _ = session.TryChangePlaybackPositionAsync((secs as f64 * 1e7) as i64).and_then(|op| op.get());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
                     post(SysEvent::Media(read_media(&mut st)));
                 }
                 Job::Wifi { scan } => {
@@ -347,11 +370,52 @@ fn read_media(st: &mut State) -> Option<MediaInfo> {
         st.art = props.Thumbnail().ok().and_then(|t| cover(&t)).map(|art| (title.clone(), artist.clone(), Arc::new(art)));
     }
     let art = st.art.as_ref().map(|(_, _, a)| a.clone());
-    Some(MediaInfo { title, artist, playing, art })
+    // The player reports its position now and then; count on from there.
+    let (mut pos, mut len) = (0.0f32, 0.0f32);
+    if let Ok(tl) = session.GetTimelineProperties() {
+        let secs = |t: windows::core::Result<windows::Foundation::TimeSpan>| t.map(|t| t.Duration as f64 / 1e7).unwrap_or(0.0);
+        let start = secs(tl.StartTime());
+        len = (secs(tl.EndTime()) - start).max(0.0) as f32;
+        let mut p = secs(tl.Position()) - start;
+        if playing {
+            // LastUpdatedTime counts 100 ns steps since 1601.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() + 11_644_473_600.0).unwrap_or(0.0);
+            let at = tl.LastUpdatedTime().map(|t| t.UniversalTime as f64 / 1e7).unwrap_or(0.0);
+            if at > 0.0 && now > at && now - at < 86_400.0 {
+                p += now - at;
+            }
+        }
+        pos = p.clamp(0.0, len.max(0.0) as f64) as f32;
+    }
+    Some(MediaInfo { title, artist, playing, art, pos, len, read_at: Some(std::time::Instant::now()) })
 }
 
 /// Side of the cover we keep, in pixels: enough for the open notch at 200 %.
 const ART_SIDE: u32 = 128;
+
+/// The colour a cover is mostly made of, favouring its vivid parts, raised
+/// until it reads well on black.
+pub fn tint(bgra: &[u8]) -> [f32; 3] {
+    let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+    for p in bgra.chunks_exact(4).step_by(7) {
+        let (b, g, r) = (p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0);
+        let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+        // Vivid, not too dark pixels count most; greys hardly.
+        let w = (hi - lo) * hi + 0.02;
+        sum = [sum[0] + r * w, sum[1] + g * w, sum[2] + b * w];
+        weight += w;
+    }
+    if weight <= 0.0 {
+        return [1.0; 3];
+    }
+    let c = sum.map(|v| v / weight);
+    let hi = c[0].max(c[1]).max(c[2]);
+    if hi < 0.05 {
+        return [1.0; 3];
+    }
+    // Full brightness, then a little towards white so that deep blues show.
+    c.map(|v| (v / hi) * 0.8 + 0.2)
+}
 
 /// Read a thumbnail stream and decode it into a centred square.
 fn cover(thumb: &IRandomAccessStreamReference) -> Option<Art> {
@@ -385,7 +449,8 @@ fn cover(thumb: &IRandomAccessStreamReference) -> Option<Art> {
         conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
         let mut pixels = vec![0u8; (ART_SIDE * ART_SIDE * 4) as usize];
         conv.CopyPixels(std::ptr::null(), ART_SIDE * 4, &mut pixels).ok()?;
-        Some(Art { side: ART_SIDE, pixels })
+        let tint = tint(&pixels);
+        Some(Art { side: ART_SIDE, pixels, tint })
     }
 }
 
