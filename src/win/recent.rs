@@ -81,6 +81,25 @@ pub fn for_app(exe: &str, max: usize) -> Vec<Entry> {
     out
 }
 
+/// The files opened lately (Windows' Recent Items), newest first. Windows
+/// keeps that list only while "Show recently opened items" is on.
+pub fn files(max: usize) -> Vec<Entry> {
+    let Ok(appdata) = std::env::var("APPDATA") else { return Vec::new() };
+    let dir = Path::new(&appdata).join("Microsoft\\Windows\\Recent");
+    let mut out: Vec<Entry> = Vec::new();
+    for (_, link) in newest(&dir, 30, |p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))) {
+        let Some(target) = lnk_target(&link) else { continue };
+        if !Path::new(&target).is_file() || out.iter().any(|e| e.path.eq_ignore_ascii_case(&target)) {
+            continue;
+        }
+        out.push(Entry { name: file_name(&target).to_string(), path: target });
+        if out.len() >= max {
+            break;
+        }
+    }
+    out
+}
+
 /// The Downloads folder.
 pub fn downloads_dir() -> Option<String> {
     unsafe {

@@ -45,7 +45,7 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
       - Battery: charge and power source.
       - Control Center: Wi-Fi, Bluetooth and Dark Mode toggles, display brightness, volume, Now Playing controls, Lock Screen and Screenshot.
       - Clock: a calendar.
-- **Launchpad**: starts empty. Click **Add Apps**, then click apps to add or remove them (blue check = in Launchpad), then **Done**. Type to filter; right-click an app to add it to the Dock or remove it from Launchpad. Drag icons to rearrange them (rest at the screen side to change page). Drop an app onto another to make a folder; click a folder to open it, click its name to rename it, and drag an app out of the panel to take it out of the folder.
+- **Launchpad**: the first page shows the apps you **pinned**, then what you used lately (**Recommended**), then **All apps** by name; more pages follow (scroll, arrow keys, Page Up/Down or the dots). Type to search every app; Return opens the highlighted one. Right-click an app to pin or unpin it, add it to the Dock, hide it from All apps or show it in its folder. Drag pinned icons to rearrange them; drop one onto another to make a folder; click a folder to open it, click its name to rename it, and drag an app out of the panel to take it out of the folder. **Show all** lists every pinned app when they do not fit in two rows. Your name (bottom left) opens your account settings; the power button has Lock, Log Out, Sleep, Restart and Shut Down.
 - **Spotlight**: a keyboard shortcut that you choose in Settings. Type to search, then Enter to open. It finds:
   - apps;
   - files and folders in your user folder, by name, through the Windows Search index (the same index File Explorer uses; nothing is sent anywhere);

@@ -32,11 +32,13 @@ impl Default for TouchCfg {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct LaunchpadCfg {
-    /// Apps shown in Launchpad, in order (`shell:AppsFolder\<id>`). Empty by default:
-    /// the user picks them with "Add Apps".
+    /// Apps pinned in Launchpad, in order (`shell:AppsFolder\<id>`). Empty by
+    /// default: the user pins them from an app's menu.
     /// A `folder:<id>` entry places the folder with that id at that position.
     pub apps: Vec<String>,
     pub folders: Vec<FolderCfg>,
+    /// Installed apps left out of "All apps".
+    pub hidden: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -60,7 +62,11 @@ impl LaunchpadCfg {
         self.folders.iter_mut().find(|f| f.id == id)
     }
 
-    /// Is this app anywhere in Launchpad (top level or in a folder)?
+    pub fn is_hidden(&self, launch: &str) -> bool {
+        self.hidden.iter().any(|l| l.eq_ignore_ascii_case(launch))
+    }
+
+    /// Is this app pinned in Launchpad (top level or in a folder)?
     pub fn contains(&self, launch: &str) -> bool {
         self.apps.iter().chain(self.folders.iter().flat_map(|f| f.apps.iter())).any(|l| l.eq_ignore_ascii_case(launch))
     }

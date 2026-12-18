@@ -341,6 +341,11 @@ impl MenuBar {
         }
     }
 
+    /// Launch targets of the apps used lately, newest first.
+    pub fn recent_apps(&self) -> &[String] {
+        &self.recent
+    }
+
     /// Remember the app in front for "Recent Apps" in the logo menu.
     fn note_recent(&mut self, target: &str) {
         if target.is_empty() || self.recent.first().is_some_and(|t| t == target) {

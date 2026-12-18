@@ -96,8 +96,14 @@ pub enum Cmd {
     Activate(HWND),
     BringAllToFront(AppKey),
     ToggleDockHiding,
-    /// Put an app in Launchpad or take it out.
+    /// Pin an app in Launchpad or unpin it.
     ToggleLaunchpad(String),
+    /// Leave an app out of Launchpad's list of all apps, or list it again.
+    ToggleHidden(String),
+    /// Show a file in its folder.
+    Reveal(String),
+    /// Lock, sleep, restart… in a menu above a screen point.
+    PowerMenu(i32, i32),
     /// Context menu for an installed app at a screen point.
     AppMenu(String, i32, i32),
     EmptyTrash,
@@ -908,7 +914,7 @@ impl App {
                 let bmp = if icon.pixels.is_empty() { None } else { self.cx.gfx.create_bitmap(icon.w, icon.h, &icon.pixels) };
                 let (consumer, generation, index) = icons::split_icon_id(icon.id);
                 match consumer {
-                    crate::ui::launchpad::ICON_CONSUMER => self.launchpad.icon_ready(&self.cx, generation, index, bmp),
+                    crate::ui::launchpad::ICON_CONSUMER => self.launchpad.icon_ready(generation, index, bmp),
                     crate::ui::spotlight::ICON_CONSUMER => self.spotlight.icon_ready(generation, index, bmp),
                     _ => {}
                 }
@@ -1048,21 +1054,44 @@ impl App {
                 self.apply_config(Section::Dock);
             }
             Cmd::AppMenu(launch, x, y) => {
-                let pinned = self.cx.cfg.dock.pinned.iter().any(|p| p.eq_ignore_ascii_case(&launch));
-                let items = vec![
+                let in_dock = self.cx.cfg.dock.pinned.iter().any(|p| p.eq_ignore_ascii_case(&launch));
+                let lp = &self.cx.cfg.launchpad;
+                let (pinned, hidden) = (lp.contains(&launch), lp.is_hidden(&launch));
+                let mut items = vec![
                     MenuItem::new("Open", Cmd::Launch(launch.clone())),
                     MenuItem::sep(),
-                    if pinned { MenuItem::new("Remove from Dock", Cmd::Unpin(launch.clone())) } else { MenuItem::new("Add to Dock", Cmd::Pin(launch.clone())) },
-                    MenuItem::new("Remove from Launchpad", Cmd::ToggleLaunchpad(launch)),
+                    MenuItem::new(if pinned { "Unpin from Launchpad" } else { "Pin to Launchpad" }, Cmd::ToggleLaunchpad(launch.clone())),
+                    if in_dock { MenuItem::new("Remove from Dock", Cmd::Unpin(launch.clone())) } else { MenuItem::new("Add to Dock", Cmd::Pin(launch.clone())) },
+                    MenuItem::new(if hidden { "Show in All Apps" } else { "Hide from All Apps" }, Cmd::ToggleHidden(launch.clone())),
                 ];
+                // Store apps have no program file to show.
+                if let Some(exe) = crate::win::icons::link_target(&launch) {
+                    items.extend([MenuItem::sep(), MenuItem::new("Show in Folder", Cmd::Reveal(exe))]);
+                }
                 self.menu.show(&mut self.cx, items, x, y, Anchor::At, MENU_TAG_APP);
             }
             Cmd::ToggleLaunchpad(launch) => self.launchpad.toggle_app(&mut self.cx, &launch),
+            Cmd::ToggleHidden(launch) => self.launchpad.toggle_hidden(&mut self.cx, &launch),
+            Cmd::Reveal(path) => {
+                self.launchpad.close(&mut self.cx);
+                util::shell_open_args("explorer.exe", &format!("/select,\"{path}\""));
+            }
+            Cmd::PowerMenu(x, y) => {
+                use crate::win::power::Action;
+                let mut items = vec![MenuItem::new("Lock Screen", Cmd::Lock), MenuItem::new("Log Out…", Cmd::Power(Action::LogOut)), MenuItem::sep(), MenuItem::new("Sleep", Cmd::Power(Action::Sleep))];
+                if crate::win::power::can_hibernate() {
+                    items.push(MenuItem::new("Hibernate", Cmd::Power(Action::Hibernate)));
+                }
+                items.extend([MenuItem::new("Restart…", Cmd::Power(Action::Restart)), MenuItem::new("Shut Down…", Cmd::Power(Action::ShutDown))]);
+                self.menu.show(&mut self.cx, items, x, y, Anchor::Above, MENU_TAG_APP);
+            }
             Cmd::EmptyTrash => unsafe {
                 let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
             },
             Cmd::Launchpad => {
-                self.launchpad.toggle(&mut self.cx);
+                // What the menu bar saw in front lately is what Launchpad recommends.
+                let recent = self.menubar.as_ref().map(|m| m.recent_apps().to_vec()).unwrap_or_default();
+                self.launchpad.toggle(&mut self.cx, recent);
                 unsafe {
                     SetTimer(Some(self.cx.main), TIMER_TRIM, 8000, None);
                 }
