@@ -125,4 +125,11 @@ fn main() {
         win::taskbar::restore();
         util::log(&format!("fatal: {e}"));
     }
+    // Everything of ours is closed and saved. End here instead of returning:
+    // a file dialog loads other programs' shell extensions into this
+    // process, and one of those can spin forever while it is unloaded.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
 }
