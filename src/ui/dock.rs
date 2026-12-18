@@ -189,6 +189,8 @@ pub struct Dock {
     press: Option<(f32, f32, Instant)>,
     /// When the weather was last asked for.
     weather_at: Option<Instant>,
+    /// Something is in the Recycle Bin (its tile shows the full bin).
+    trash_full: bool,
     /// When the Dock's space was last claimed again (see `ensure_reserved`).
     reserved_at: Option<Instant>,
     /// The cat and the music bars on top of the panel.
@@ -281,6 +283,7 @@ impl Dock {
             handle: None,
             press: None,
             weather_at: None,
+            trash_full: false,
             reserved_at: None,
             fun: crate::ui::dockfun::Fun::new(cx),
             fun_ms: crate::ui::dockfun::TICK_MS,
@@ -611,7 +614,8 @@ impl Dock {
                 items.push(Item::fixed(Kind::Downloads, "Downloads", icons::load(&cx.gfx, &dir, px)));
             }
         }
-        items.push(Item::fixed(Kind::Trash, "Recycle Bin", icons::load(&cx.gfx, "shell:RecycleBinFolder", px)));
+        self.trash_full = crate::win::trash::is_full();
+        items.push(Item::fixed(Kind::Trash, "Recycle Bin", crate::win::trash::icon(&cx.gfx, self.trash_full, px)));
         self.items = items;
         self.autohide = cx.cfg.dock.autohide;
         self.smart = cx.cfg.dock.smart_hide;
@@ -1287,6 +1291,20 @@ impl Dock {
             crate::win::weather::refresh(cx.main, fixed);
         }
         self.dirty = true;
+    }
+
+    /// The Recycle Bin may have changed: show the empty or full bin.
+    pub fn trash_check(&mut self, cx: &Ctx) {
+        let full = crate::win::trash::is_full();
+        if full == self.trash_full {
+            return;
+        }
+        self.trash_full = full;
+        let px = Self::icon_px(cx);
+        if let Some(it) = self.items.iter_mut().find(|i| i.kind == Kind::Trash) {
+            it.icon = crate::win::trash::icon(&cx.gfx, full, px);
+            self.dirty = true;
+        }
     }
 
     /// New weather arrived.

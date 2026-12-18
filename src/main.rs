@@ -33,6 +33,7 @@ mod win {
     pub mod taskbar;
     pub mod touch;
     pub mod tracker;
+    pub mod trash;
     pub mod trayhost;
     pub mod weather;
     pub mod wifi;

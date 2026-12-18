@@ -67,6 +67,8 @@ const TIMER_TOUCH: usize = 10;
 const TIMER_RESTACK: usize = 11;
 /// Shortly after the bars were rebuilt: did Windows keep their space?
 const TIMER_RESERVE: usize = 12;
+/// A moment after the shell reported changes: look at the Recycle Bin.
+const TIMER_TRASH: usize = 13;
 
 use crate::util::user_idle_ms;
 /// A window was moved or resized: it may now cover the Dock's place.
@@ -588,6 +590,7 @@ impl App {
         unsafe {
             let _ = PostMessageW(Some(main), WM_TIMER, WPARAM(TIMER_CLOCK), LPARAM(0));
             SetTimer(Some(main), TIMER_SNAP, 3000, None);
+            crate::win::trash::watch(main);
             SetTimer(Some(main), TIMER_TOUCH, 100, None);
             if self.wallpaper.is_some() {
                 SetTimer(Some(main), TIMER_WALLPAPER, wallpaper::ACTIVE_MS, None);
@@ -903,6 +906,8 @@ impl App {
                     SetTimer(Some(self.cx.main), TIMER_CLOCK, next, None);
                 }
                 self.dock.tick_clock(&self.cx);
+                // In case the shell did not say (a bin emptied by another tool).
+                self.dock.trash_check(&self.cx);
                 self.launchpad.trim();
             }
             WM_APP_MOVED => self.dock.check_covered(&self.cx),
@@ -917,7 +922,20 @@ impl App {
                     f.dir_changed(&self.cx, wp.0 as u32);
                 }
             }
+            crate::win::trash::WM_APP_TRASH => unsafe {
+                // Deleting many files sends many of these: look once they settle.
+                SetTimer(Some(self.cx.main), TIMER_TRASH, 400, None);
+            },
+            WM_TIMER if wp.0 == TIMER_TRASH => {
+                unsafe {
+                    let _ = KillTimer(Some(self.cx.main), TIMER_TRASH);
+                }
+                self.dock.trash_check(&self.cx);
+            }
             crate::win::fsops::WM_APP_FSOP => {
+                unsafe {
+                    SetTimer(Some(self.cx.main), TIMER_TRASH, 400, None);
+                }
                 let done = *unsafe { Box::from_raw(lp.0 as *mut crate::win::fsops::Done) };
                 if let Some(f) = &mut self.finder {
                     f.op_done(&self.cx, done);
@@ -1213,9 +1231,12 @@ impl App {
                 items.extend([MenuItem::new("Restart…", Cmd::Power(Action::Restart)), MenuItem::new("Shut Down…", Cmd::Power(Action::ShutDown))]);
                 self.menu.show(&mut self.cx, items, x, y, Anchor::Above, MENU_TAG_APP);
             }
-            Cmd::EmptyTrash => unsafe {
-                let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
-            },
+            Cmd::EmptyTrash => {
+                unsafe {
+                    let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+                }
+                self.dock.trash_check(&self.cx);
+            }
             Cmd::Launchpad => {
                 // What the menu bar saw in front lately is what Launchpad recommends.
                 let recent = self.menubar.as_ref().map(|m| m.recent_apps().to_vec()).unwrap_or_default();

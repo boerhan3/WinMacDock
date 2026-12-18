@@ -8,6 +8,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_FileDescription, PKEY_Link_TargetParsingPath, PKEY_Software_ProductName};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 use crate::render::gfx::Gfx;
 use crate::util::{from_wide, wide};
@@ -36,11 +37,42 @@ fn load_pixels(name: &str, px: i32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(wname.as_ptr()), None).ok()?;
         let hbm = factory.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
+        let out = bitmap_pixels(hbm);
+        let _ = DeleteObject(hbm.into());
+        out
+    }
+}
+
+/// Load icon `index` (negative: a resource id) of an .ico/.dll/.exe file,
+/// `px` square.
+pub fn load_resource(gfx: &Gfx, file: &str, index: i32, px: i32) -> Option<ID2D1Bitmap> {
+    let wfile = wide(file);
+    unsafe {
+        let mut icon = HICON::default();
+        SHDefExtractIconW(PCWSTR(wfile.as_ptr()), index, 0, Some(&mut icon), None, px as u32 & 0xFFFF).ok().ok()?;
+        if icon.is_invalid() {
+            return None;
+        }
+        let mut ii = ICONINFO::default();
+        let got = GetIconInfo(icon, &mut ii).is_ok();
+        let out = if got { bitmap_pixels(ii.hbmColor) } else { None };
+        if got {
+            let _ = DeleteObject(ii.hbmColor.into());
+            let _ = DeleteObject(ii.hbmMask.into());
+        }
+        let _ = DestroyIcon(icon);
+        let (w, h, buf) = out?;
+        gfx.create_bitmap(w, h, &buf)
+    }
+}
+
+/// The pixels of a bitmap, premultiplied BGRA top-down. The bitmap is not freed.
+unsafe fn bitmap_pixels(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
+    {
         let mut bm = BITMAP::default();
         GetObjectW(hbm.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
         let (w, h) = (bm.bmWidth, bm.bmHeight);
         if w <= 0 || h <= 0 {
-            let _ = DeleteObject(hbm.into());
             return None;
         }
         let mut bi = BITMAPINFO {
@@ -59,7 +91,6 @@ fn load_pixels(name: &str, px: i32) -> Option<(u32, u32, Vec<u8>)> {
         let hdc = GetDC(None);
         let rows = GetDIBits(hdc, hbm, 0, h as u32, Some(buf.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
         ReleaseDC(None, hdc);
-        let _ = DeleteObject(hbm.into());
         if rows == 0 {
             return None;
         }
