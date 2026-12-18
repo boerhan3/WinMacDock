@@ -64,6 +64,8 @@ const TIMER_SNAP_FG: usize = 9;
 const TIMER_TOUCH: usize = 10;
 /// Shortly after a change: are the window buttons still above their windows?
 const TIMER_RESTACK: usize = 11;
+/// Shortly after the bars were rebuilt: did Windows keep their space?
+const TIMER_RESERVE: usize = 12;
 
 use crate::util::user_idle_ms;
 /// A window was moved or resized: it may now cover the Dock's place.
@@ -566,9 +568,27 @@ impl App {
     }
 
     /// Save the configuration and rebuild the part that changed.
+    /// Maximized windows must stop at the menu bar and at a Dock that does
+    /// not hide; Windows sometimes drops that space again.
+    fn ensure_reserved(&mut self) {
+        if self.menubar.as_mut().is_some_and(|bar| bar.ensure_reserved()) {
+            util::log("menu bar space was lost; reserved it again");
+        }
+        if self.dock.ensure_reserved(&self.cx) {
+            util::log("Dock space was lost; reserved it again");
+        }
+    }
+
     fn apply_config(&mut self, sec: Section) {
         self.cx.cfg.save();
         let all = sec == Section::All;
+        if all || sec == Section::Dock || sec == Section::MenuBar {
+            // The bars are built anew below and claim their space; look in a
+            // moment whether it held.
+            unsafe {
+                SetTimer(Some(self.cx.main), TIMER_RESERVE, 900, None);
+            }
+        }
         if all || sec == Section::Dock {
             self.menu.close(&self.cx);
             self.dock.shutdown();
@@ -717,11 +737,7 @@ impl App {
                     }
                 }
                 taskbar::rehide();
-                if let Some(bar) = &mut self.menubar {
-                    if bar.ensure_reserved() {
-                        util::log("menu bar space was lost; reserved it again");
-                    }
-                }
+                self.ensure_reserved();
                 self.update_visibility();
                 trayhost::ensure_first();
                 self.dock.sync(&mut self.cx, true);
@@ -746,6 +762,12 @@ impl App {
                 }
             }
             WM_TIMER if wp.0 == TIMER_TOUCH => self.check_touch(),
+            WM_TIMER if wp.0 == TIMER_RESERVE => {
+                unsafe {
+                    let _ = KillTimer(Some(self.cx.main), TIMER_RESERVE);
+                }
+                self.ensure_reserved();
+            }
             WM_TIMER if wp.0 == TIMER_RESTACK => {
                 unsafe {
                     let _ = KillTimer(Some(self.cx.main), TIMER_RESTACK);

@@ -164,6 +164,26 @@ pub fn raise_and_announce() {
     }
 }
 
+/// Run `f` while Explorer's taskbar, not ours, is the one found first.
+/// Space at the screen edges is claimed with messages to "the taskbar", and
+/// Explorer does not honour a claim that we passed on to it.
+pub fn direct<R>(f: impl FnOnce() -> R) -> R {
+    unsafe {
+        // Whichever window of ours is found first now (one that is closing
+        // may still be there) steps behind Explorer's for the moment.
+        let first = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok().filter(|&h| window_pid(h) == std::process::id());
+        let behind = first.and_then(|_| explorer_tray());
+        if let (Some(h), Some(_)) = (first, behind) {
+            let _ = SetWindowPos(h, behind, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        let r = f();
+        if first.is_some_and(|h| h == ours()) && behind.is_some() {
+            let _ = SetWindowPos(ours(), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        r
+    }
+}
+
 /// Make sure apps still find us first. Explorer re-orders its taskbar now
 /// and then; another tray replacement owning the slot is left alone.
 pub fn ensure_first() {

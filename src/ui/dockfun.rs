@@ -197,10 +197,13 @@ impl Fun {
             let (bw, gap, max_h) = (3.0 * s, 2.0 * s, 16.0 * s);
             let all = BARS as f32 * (bw + gap);
             let right = if narrow { px + (pw + all) / 2.0 } else { px + pw - 18.0 * s };
-            let c = if cx.dark { rgba(1.0, 1.0, 1.0, 0.9 * a) } else { rgba(0.1, 0.1, 0.12, 0.8 * a) };
+            // The bars stand in front of whatever window is behind the Dock:
+            // white with a dark rim reads on any of them.
+            let (c, rim) = (rgba(1.0, 1.0, 1.0, 0.95 * a), rgba(0.0, 0.0, 0.0, 0.45 * a));
             for (i, &l) in self.level.iter().enumerate() {
                 let h = (2.0 * s + l * max_h).round();
                 let x = (right - (BARS - i) as f32 * (bw + gap)).round();
+                cx.gfx.fill_rrect(rect(x - 1.0, py - h - 1.0, bw + 2.0, h + 1.0), 1.0 * s, rim);
                 cx.gfx.fill_rrect(rect(x, py - h, bw, h), 1.0 * s, c);
             }
         }

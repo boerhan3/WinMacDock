@@ -185,6 +185,8 @@ pub struct Dock {
     press: Option<(f32, f32, Instant)>,
     /// When the weather was last asked for.
     weather_at: Option<Instant>,
+    /// When the Dock's space was last claimed again (see `ensure_reserved`).
+    reserved_at: Option<Instant>,
     /// The cat and the music bars on top of the panel.
     fun: crate::ui::dockfun::Fun,
     /// The interval FUN_TIMER runs at now.
@@ -274,6 +276,7 @@ impl Dock {
             handle: None,
             press: None,
             weather_at: None,
+            reserved_at: None,
             fun: crate::ui::dockfun::Fun::new(cx),
             fun_ms: crate::ui::dockfun::TICK_MS,
         };
@@ -436,6 +439,29 @@ impl Dock {
             };
             appbar::register(self.glass.hwnd, edge, rc);
         }
+    }
+
+    /// Make sure maximized windows still stop at a Dock that does not hide;
+    /// claim the space again if Windows dropped it (it can, right after the
+    /// space was claimed). Returns true when it had to.
+    pub fn ensure_reserved(&mut self, cx: &Ctx) -> bool {
+        if cx.cfg.dock.autohide {
+            return false;
+        }
+        let (m, t) = (self.mon, Self::reserved_height(cx));
+        let work = crate::win::monitors::work_at((m.left + m.right) / 2, (m.top + m.bottom) / 2);
+        let lost = match self.side {
+            Side::Bottom => work.bottom > m.bottom - t,
+            Side::Left => work.left < m.left + t,
+            Side::Right => work.right > m.right - t,
+        };
+        // Claiming it makes Windows lay the screen out again; never loop on that.
+        if lost && self.reserved_at.is_none_or(|at| at.elapsed().as_secs() >= 5) {
+            self.reserved_at = Some(Instant::now());
+            self.reserve(cx);
+            return true;
+        }
+        false
     }
 
     /// Thin catchers along the Dock's edge of every other display: pushing
@@ -1216,6 +1242,7 @@ impl Dock {
             items.push(MenuItem::new("Quit WinMacDock", Cmd::QuitSelf));
         }
         let (x, y, anchor) = self.menu_anchor(cx);
+        self.label.set(0.0);
         menu.show(cx, items, x, y, anchor, MENU_TAG_DOCK);
     }
 
@@ -1251,6 +1278,7 @@ impl Dock {
         items.push(MenuItem::sep());
         items.push(MenuItem::new("Open in File Explorer", Cmd::Launch(dir)));
         let (x, y, anchor) = self.menu_anchor(cx);
+        self.label.set(0.0);
         menu.show(cx, items, x, y, anchor, MENU_TAG_DOCK);
     }
 

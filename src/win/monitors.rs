@@ -50,6 +50,18 @@ pub fn at(x: i32, y: i32) -> RECT {
     }
 }
 
+/// What the screen-edge bars leave free of the display containing a point.
+pub fn work_at(x: i32, y: i32) -> RECT {
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return mi.rcWork;
+        }
+        RECT::default()
+    }
+}
+
 /// The display a window is mostly on.
 pub fn of_window(hwnd: HWND) -> RECT {
     unsafe {

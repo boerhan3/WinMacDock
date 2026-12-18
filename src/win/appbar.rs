@@ -12,15 +12,22 @@ fn data(hwnd: HWND) -> APPBARDATA {
     APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: hwnd, uCallbackMessage: WM_APPBAR, ..Default::default() }
 }
 
-/// Reserve `rc` (screen pixels) on `edge` (`ABE_TOP` / `ABE_BOTTOM`).
+/// The windows that hold a reservation now.
+static HELD: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// Reserve `rc` (screen pixels) on `edge` (`ABE_TOP`, `ABE_BOTTOM`, …).
 pub fn register(hwnd: HWND, edge: u32, rc: RECT) {
-    unsafe {
+    // Asking again for a place the shell already has on record changes
+    // nothing, even when the space itself was lost: start over instead.
+    unregister(hwnd);
+    HELD.lock().unwrap().push(hwnd.0 as isize);
+    crate::win::trayhost::direct(|| unsafe {
         let mut abd = data(hwnd);
         SHAppBarMessage(ABM_NEW, &mut abd);
         abd.uEdge = edge;
         abd.rc = rc;
         SHAppBarMessage(ABM_SETPOS, &mut abd);
-    }
+    });
 }
 
 /// The of the primary display's work area.
@@ -34,8 +41,15 @@ pub fn work_area() -> RECT {
 }
 
 pub fn unregister(hwnd: HWND) {
-    unsafe {
+    {
+        // Only for a window that holds a place: the shell lays the screen
+        // out again on every removal.
+        let mut held = HELD.lock().unwrap();
+        let Some(i) = held.iter().position(|&h| h == hwnd.0 as isize) else { return };
+        held.swap_remove(i);
+    }
+    crate::win::trayhost::direct(|| unsafe {
         let mut abd = data(hwnd);
         SHAppBarMessage(ABM_REMOVE, &mut abd);
-    }
+    });
 }
