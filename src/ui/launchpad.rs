@@ -195,6 +195,8 @@ pub struct Launchpad {
     icons_dirty: bool,
     press: Option<Press>,
     drag: Option<Drag>,
+    /// Where the left button went down; a release far from it is no click.
+    down: (f32, f32),
     folder: Option<OpenFolder>,
     /// Animated positions (x includes the page offset) of grid and folder icons.
     pos: HashMap<Entry, (f32, f32)>,
@@ -256,6 +258,7 @@ impl Launchpad {
             icons_dirty: false,
             press: None,
             drag: None,
+            down: (0.0, 0.0),
             folder: None,
             pos: HashMap::new(),
             fpos: HashMap::new(),
@@ -1198,6 +1201,7 @@ impl Launchpad {
             WM_LBUTTONDOWN => {
                 let (x, y) = (lp_x(lp) as f32, lp_y(lp) as f32);
                 self.press = None;
+                self.down = (x, y);
                 if self.arranging() {
                     if let Some(fid) = self.folder_open_id() {
                         let n = self.folder_apps.get(&fid).map_or(0, |v| v.len());
@@ -1233,7 +1237,10 @@ impl Launchpad {
                     self.end_drag(cx, true);
                 } else {
                     self.press = None;
-                    self.click(cx, x, y);
+                    // Pressed on one icon and let go over another: not a click.
+                    if (x - self.down.0).hypot(y - self.down.1) < 24.0 * cx.s {
+                        self.click(cx, x, y);
+                    }
                 }
                 Some(LRESULT(0))
             }
@@ -1515,6 +1522,13 @@ impl Launchpad {
         let first_page = self.page.v.floor().max(0.0) as usize;
         let range = (first_page * per).min(self.shown.len())..((first_page + 2) * per).min(self.shown.len());
         self.request_page_icons(cx, range.clone(), first_page..first_page + 2);
+        // Then the other pages, so that flipping ahead finds its icons there.
+        if view == View::Home && !self.open.active() {
+            let px = l.icon.ceil() as i32;
+            for i in 0..self.all.len() {
+                self.request_icon(cx, self.all[i], px);
+            }
+        }
         if let Some(fid) = self.folder.as_ref().map(|f| f.id) {
             let px = l.icon.ceil() as i32;
             for ai in self.folder_apps.get(&fid).cloned().unwrap_or_default() {

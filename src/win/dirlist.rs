@@ -68,6 +68,9 @@ impl Item {
 pub struct Listing {
     pub serial: u32,
     pub dir: String,
+    /// The folder as it is spelled on disk, when `dir` only differs in case
+    /// (a path from the registry or an index is often all lower case).
+    pub spelled: Option<String>,
     pub items: Result<Vec<Item>, String>,
 }
 
@@ -76,13 +79,25 @@ pub fn list(main: HWND, serial: u32, dir: String) {
     let main = main.0 as isize;
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let items = read(&dir);
-        let boxed = Box::into_raw(Box::new(Listing { serial, dir, items }));
+        let spelled = spelled(&dir);
+        let items = read(spelled.as_deref().unwrap_or(&dir));
+        let boxed = Box::into_raw(Box::new(Listing { serial, dir, spelled, items }));
         if PostMessageW(Some(HWND(main as *mut _)), WM_APP_DIR, WPARAM(0), LPARAM(boxed as isize)).is_err() {
             drop(Box::from_raw(boxed));
         }
         CoUninitialize();
     });
+}
+
+/// `dir` with the capitals it has on disk; None when that is no different, or
+/// when the real path is another one (a junction, a mapped drive).
+fn spelled(dir: &str) -> Option<String> {
+    if dir == THIS_PC || dir == TRASH || dir.starts_with("\\\\") {
+        return None;
+    }
+    let real = std::fs::canonicalize(dir).ok()?;
+    let real = real.to_str()?.strip_prefix("\\\\?\\")?.to_string();
+    (real != dir && real.eq_ignore_ascii_case(dir)).then_some(real)
 }
 
 /// The contents of a folder (or of one of the special places).

@@ -43,6 +43,11 @@ pub struct Spotlight {
     icons: HashMap<usize, Option<ID2D1Bitmap>>,
     query: String,
     selected: usize,
+    /// The user moved the highlight themselves since the last keystroke.
+    chosen: bool,
+    /// Where the pointer last was; the window growing under a still
+    /// pointer must not move the highlight.
+    pointer: Option<isize>,
     open: Spring,
     /// Animated height of the result list in pixels.
     list_h: Spring,
@@ -76,6 +81,8 @@ impl Spotlight {
             icons: HashMap::new(),
             query: String::new(),
             selected: 0,
+            chosen: false,
+            pointer: None,
             open: Spring::new(0.0, 420.0, 38.0),
             list_h: Spring::new(0.0, 480.0, 42.0),
             visible: false,
@@ -120,6 +127,8 @@ impl Spotlight {
         self.icons.clear();
         self.generation = self.generation.wrapping_add(1);
         self.selected = 0;
+        self.chosen = false;
+        self.pointer = None;
         self.list_h.snap(0.0);
         let (x, y, w, _, _) = Self::geometry(cx);
         let max_h = Self::max_height(cx);
@@ -253,9 +262,11 @@ impl Spotlight {
             self.results.truncate(MAX_ROWS - 1);
             self.results.push(Hit::Web);
         }
-        // Keep the highlighted row when results only grew.
-        self.selected = match (reset_selection, before) {
-            (false, Some(b)) => self.results.iter().position(|r| *r == b).unwrap_or(0),
+        // Keep the row the user picked when results only grew; otherwise
+        // the top hit, also when files arrive after the web row stood alone.
+        self.chosen &= !reset_selection;
+        self.selected = match (self.chosen, before) {
+            (true, Some(b)) => self.results.iter().position(|r| *r == b).unwrap_or(0),
             _ => 0,
         };
         let (_, _, _, _, row) = Self::geometry(cx);
@@ -294,10 +305,12 @@ impl Spotlight {
                     k if k == VK_RETURN.0 => self.launch(cx),
                     k if k == VK_DOWN.0 && !self.results.is_empty() => {
                         self.selected = (self.selected + 1) % self.results.len();
+                        self.chosen = true;
                         self.dirty = true;
                     }
                     k if k == VK_UP.0 && !self.results.is_empty() => {
                         self.selected = (self.selected + self.results.len() - 1) % self.results.len();
+                        self.chosen = true;
                         self.dirty = true;
                     }
                     _ => {}
@@ -319,6 +332,12 @@ impl Spotlight {
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE | WM_LBUTTONUP => {
+                if msg == WM_MOUSEMOVE {
+                    let first = self.pointer.is_none();
+                    if self.pointer.replace(lp.0) == Some(lp.0) || first {
+                        return Some(LRESULT(0));
+                    }
+                }
                 let (_, _, _, bar, row) = Self::geometry(cx);
                 let y = lp_y(lp) as f32 - bar - 4.0 * cx.s;
                 if y >= 0.0 {
@@ -326,6 +345,7 @@ impl Spotlight {
                     if i < self.results.len() {
                         if self.selected != i {
                             self.selected = i;
+                            self.chosen = true;
                             self.dirty = true;
                         }
                         if msg == WM_LBUTTONUP {

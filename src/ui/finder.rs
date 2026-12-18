@@ -780,6 +780,9 @@ impl Finder {
         let (sort, asc, hidden) = (self.sort, self.ascending, self.show_hidden);
         let tab = &mut self.tabs[ti];
         tab.loading = false;
+        if let Some(dir) = l.spelled {
+            tab.dir = dir;
+        }
         let chosen: Vec<String> = tab.sel.iter().filter_map(|&i| tab.items.get(i).map(|it| it.path.clone())).collect();
         match l.items {
             Ok(items) => {
