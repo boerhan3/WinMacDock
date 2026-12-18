@@ -7,12 +7,15 @@
 
 use std::ffi::c_void;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
 use windows::core::{w, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
 use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as MediaManager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::*;
@@ -56,11 +59,29 @@ pub enum Job {
     DarkMode(bool),
 }
 
+/// A song's cover: square, premultiplied BGRA.
+pub struct Art {
+    pub side: u32,
+    pub pixels: Vec<u8>,
+}
+
 #[derive(Clone, Default)]
 pub struct MediaInfo {
     pub title: String,
     pub artist: String,
     pub playing: bool,
+    pub art: Option<Arc<Art>>,
+}
+
+impl PartialEq for MediaInfo {
+    fn eq(&self, o: &Self) -> bool {
+        let same_art = match (&self.art, &o.art) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.title == o.title && self.artist == o.artist && self.playing == o.playing && same_art
+    }
 }
 
 #[derive(Clone)]
@@ -108,6 +129,8 @@ impl Worker {
 struct State {
     wmi: Option<IWbemServices>,
     media: Option<MediaManager>,
+    /// The cover read last, and the song (title, artist) it belongs to.
+    art: Option<(String, String, Arc<Art>)>,
     radios: Vec<Radio>,
 }
 
@@ -317,7 +340,53 @@ fn read_media(st: &mut State) -> Option<MediaInfo> {
     if title.is_empty() {
         return None;
     }
-    Some(MediaInfo { title, artist: props.Artist().map(|t| t.to_string()).unwrap_or_default(), playing })
+    let artist = props.Artist().map(|t| t.to_string()).unwrap_or_default();
+    // The cover is read once per song. A player may set it a moment after
+    // the title, so a song without one is asked again next time.
+    if !st.art.as_ref().is_some_and(|(t, a, _)| *t == title && *a == artist) {
+        st.art = props.Thumbnail().ok().and_then(|t| cover(&t)).map(|art| (title.clone(), artist.clone(), Arc::new(art)));
+    }
+    let art = st.art.as_ref().map(|(_, _, a)| a.clone());
+    Some(MediaInfo { title, artist, playing, art })
+}
+
+/// Side of the cover we keep, in pixels: enough for the open notch at 200 %.
+const ART_SIDE: u32 = 128;
+
+/// Read a thumbnail stream and decode it into a centred square.
+fn cover(thumb: &IRandomAccessStreamReference) -> Option<Art> {
+    let stream = thumb.OpenReadAsync().and_then(|op| op.get()).ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > 8 << 20 {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    reader.LoadAsync(size as u32).and_then(|op| op.get()).ok()?;
+    let mut bytes = vec![0u8; size as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let ws = factory.CreateStream().ok()?;
+        ws.InitializeFromMemory(&bytes).ok()?;
+        let dec = factory.CreateDecoderFromStream(&ws, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let side = w.min(h) as i32;
+        if side == 0 {
+            return None;
+        }
+        let crop = WICRect { X: (w as i32 - side) / 2, Y: (h as i32 - side) / 2, Width: side, Height: side };
+        let clip = factory.CreateBitmapClipper().ok()?;
+        clip.Initialize(&frame, &crop).ok()?;
+        let scaler = factory.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&clip, ART_SIDE, ART_SIDE, WICBitmapInterpolationModeFant).ok()?;
+        let conv = factory.CreateFormatConverter().ok()?;
+        conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut pixels = vec![0u8; (ART_SIDE * ART_SIDE * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), ART_SIDE * 4, &mut pixels).ok()?;
+        Some(Art { side: ART_SIDE, pixels })
+    }
 }
 
 fn media_cmd(st: &mut State, cmd: MediaCmd) {

@@ -14,12 +14,13 @@ use crate::app::{self, Cmd, Ctx};
 use crate::render::anim::{lerp, Spring};
 use crate::render::gfx::Surface;
 use crate::ui::menu::{Anchor, Menu, MenuItem};
+use crate::ui::notch::Notch;
 use crate::ui::popover::{FqApp, Kind, Popover, SysState};
 use crate::ui::tooltip::Tooltip;
 use crate::util::{lp_x, rect, rgba, WM_MOUSELEAVE};
 use crate::win::glass::Glass;
 use crate::win::status::{self, Status};
-use crate::win::sysctl::SysEvent;
+use crate::win::sysctl::{Job, SysEvent};
 use crate::win::sysinfo::{self, Load, Meter};
 use crate::win::trayhost::{self, TrayMsg, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP};
 use crate::win::tracker::{self, window_pid};
@@ -163,6 +164,8 @@ pub struct MenuBar {
     pub popover: Popover,
     pub tray: Vec<TrayItem>,
     tooltip: Tooltip,
+    /// What is playing, on the main display's bar.
+    notch: Notch,
     /// Tray icon whose own popup (NIN_POPUPOPEN) is open.
     popup_open: Option<usize>,
     clock: String,
@@ -201,6 +204,7 @@ impl MenuBar {
         }
         let primary = (bars[0].x, bars[0].y, bars[0].w);
         let popover = Popover::new(cx);
+        let notch = Notch::new(bars[0].hwnd);
         let mut bar = Self {
             bars,
             cur: 0,
@@ -214,6 +218,7 @@ impl MenuBar {
             popover,
             tray: Vec::new(),
             tooltip: Tooltip::new(cx),
+            notch,
             popup_open: None,
             clock: String::new(),
             dirty: true,
@@ -229,7 +234,7 @@ impl MenuBar {
             sysinfo::watch_privacy(cx.main);
             bar.privacy_changed();
         }
-        if cx.cfg.menubar.system_monitor || cx.cfg.menubar.input_language {
+        if cx.cfg.menubar.system_monitor || cx.cfg.menubar.input_language || cx.cfg.menubar.notch {
             bar.tick_status(cx);
         }
         bar.update_app(cx);
@@ -257,6 +262,8 @@ impl MenuBar {
                 self.dirty = true;
             }
         }
+        let b = &self.bars[0];
+        self.notch.place(b.x + b.w / 2, b.y, self.h, b.shown);
     }
 
     /// Make sure maximized windows still stop below the bar; claim the space
@@ -300,6 +307,13 @@ impl MenuBar {
     }
 
     pub fn sys_event(&mut self, ev: SysEvent) {
+        if let SysEvent::Media(m) = &ev {
+            // Asked every two seconds for the notch: nothing to do when it is the same.
+            if *m == self.sys.media {
+                return;
+            }
+            self.notch.changed();
+        }
         if self.sys.apply(ev) {
             self.status.reopen_volume();
         }
@@ -334,7 +348,10 @@ impl MenuBar {
                 self.dirty = true;
             }
         }
-        if m.system_monitor || m.input_language {
+        if m.notch {
+            cx.sys.send(Job::Media);
+        }
+        if m.system_monitor || m.input_language || m.notch {
             unsafe {
                 SetTimer(Some(self.bars[0].hwnd), STATUS_TIMER, 2000, None);
             }
@@ -700,6 +717,9 @@ impl MenuBar {
         if let Some(r) = self.popover.on_msg(cx, hwnd, msg, wp, lp) {
             return Some(r);
         }
+        if let Some(r) = self.notch.on_msg(cx, &mut self.sys.media, hwnd, msg, wp, lp) {
+            return Some(r);
+        }
         let bi = self.bars.iter().position(|b| b.hwnd == hwnd)?;
         let x = lp_x(lp) as f32;
         if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP) && bi != self.cur {
@@ -828,11 +848,14 @@ impl MenuBar {
     }
 
     pub fn needs_frame(&self) -> bool {
-        self.bars.iter().any(|b| b.shown) && (self.dirty || self.fade.active() || self.popover.needs_frame())
+        self.notch.needs_frame() || self.bars.iter().any(|b| b.shown) && (self.dirty || self.fade.active() || self.popover.needs_frame())
     }
 
     pub fn frame(&mut self, cx: &mut Ctx, menu: &Menu, dt: f32) {
         self.popover.frame(cx, &mut self.status, &mut self.sys, dt);
+        if self.notch.needs_frame() {
+            self.notch.frame(cx, self.sys.media.as_ref(), dt);
+        }
         if !self.bars.iter().any(|b| b.shown) || !(self.dirty || self.fade.active()) {
             return;
         }

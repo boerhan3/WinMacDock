@@ -197,6 +197,8 @@ pub struct MenuBarCfg {
     pub privacy_dots: bool,
     /// The keyboard language (when more than one is installed).
     pub input_language: bool,
+    /// The notch: what is playing, in the middle of the bar.
+    pub notch: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -278,7 +280,7 @@ impl Default for DockCfg {
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { enabled: true, height: 28.0, clock_24h: true, tray_icons: true, tray_hidden: Vec::new(), battery_percent: false, system_monitor: false, privacy_dots: true, input_language: true }
+        Self { enabled: true, height: 28.0, clock_24h: true, tray_icons: true, tray_hidden: Vec::new(), battery_percent: false, system_monitor: false, privacy_dots: true, input_language: true, notch: true }
     }
 }
 

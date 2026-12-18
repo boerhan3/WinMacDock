@@ -37,6 +37,7 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
   - Optional **system monitor**: CPU, memory and network speed (Settings → Menu bar). Click it for Task Manager.
   - An orange dot while an app uses the **microphone** and a green dot for the **camera**, like macOS; hover it to see which app.
   - The **keyboard language** when more than one is installed; click it to switch.
+  - A **notch** in the middle of the bar while something plays: the cover, the title and moving level bars. Rest the pointer on it for the previous / play / next buttons. It shows on the main display and can be turned off in Settings → Menu bar.
   - On the right:
     - other apps' **tray icons**. Click and right-click are passed through to each app.
     - Wi-Fi, Sound, Battery, **Control Center** and the clock. Each opens WinMacDock's own panel, not the Windows flyout:

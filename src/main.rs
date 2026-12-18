@@ -42,6 +42,7 @@ mod ui {
     pub mod quicklook;
     pub mod dockfun;
     pub mod launchpad;
+    pub mod notch;
     pub mod menu;
     pub mod menubar;
     pub mod minfx;

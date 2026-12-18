@@ -21,6 +21,7 @@ features = [
     "Devices_Geolocation",
     "Media",
     "Media_Control",
+    "Storage_Streams",
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",
