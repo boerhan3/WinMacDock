@@ -220,20 +220,19 @@ pub struct TrafficCfg {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct WallpaperCfg {
-    /// "off", "shader", "video" or "photo".
+    /// "off", or "video": an aerial film plays behind the desktop icons.
     pub mode: String,
-    /// Built-in shader name: "aurora", "dunes" or "tide".
-    pub shader: String,
-    /// Path to an MP4/MOV file for video mode.
+    /// The film's file (downloaded by Settings) for video mode.
     pub video: String,
+    /// Which aerial film that is.
+    pub aerial: String,
     pub pause_on_battery: bool,
-    /// How fast animated wallpapers move: 1 = very calm, 5 = normal, 12 = lively.
-    pub speed: f32,
-    /// Photo mode: a picture, or a folder of pictures to rotate through.
-    pub photo: String,
-    /// Minutes between pictures when `photo` is a folder.
-    pub photo_minutes: u32,
-    pub photo_shuffle: bool,
+    /// The gallery picture set as the wallpaper last (0: none).
+    pub picture: u32,
+    /// Windows changes the wallpaper through the gallery by itself.
+    pub rotate: bool,
+    /// Minutes between pictures while rotating.
+    pub rotate_minutes: u32,
 }
 
 impl Default for Config {
@@ -299,14 +298,13 @@ impl Default for TrafficCfg {
 impl Default for WallpaperCfg {
     fn default() -> Self {
         Self {
-            mode: "shader".into(),
-            shader: "aurora".into(),
+            mode: "off".into(),
             video: String::new(),
+            aerial: String::new(),
             pause_on_battery: true,
-            speed: 5.0,
-            photo: String::new(),
-            photo_minutes: 30,
-            photo_shuffle: true,
+            picture: 0,
+            rotate: false,
+            rotate_minutes: 30,
         }
     }
 }

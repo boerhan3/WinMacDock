@@ -19,7 +19,6 @@ use crate::util::rgba;
 
 pub struct Gfx {
     pub d3d: ID3D11Device,
-    pub d3dctx: ID3D11DeviceContext,
     pub factory: IDXGIFactory2,
     pub dc: ID2D1DeviceContext,
     pub dwrite: IDWriteFactory,
@@ -32,7 +31,6 @@ impl Gfx {
     pub fn new() -> Result<Self> {
         unsafe {
             let mut d3d = None;
-            let mut d3dctx = None;
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
@@ -43,10 +41,9 @@ impl Gfx {
                 D3D11_SDK_VERSION,
                 Some(&mut d3d),
                 None,
-                Some(&mut d3dctx),
+                None,
             )?;
             let d3d: ID3D11Device = d3d.unwrap();
-            let d3dctx: ID3D11DeviceContext = d3dctx.unwrap();
             let dxgi: IDXGIDevice = d3d.cast()?;
             let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
 
@@ -59,7 +56,7 @@ impl Gfx {
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let brush = dc.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None)?;
 
-            Ok(Self { d3d, d3dctx, factory, dc, dwrite, dcomp, brush, formats: HashMap::new() })
+            Ok(Self { d3d, factory, dc, dwrite, dcomp, brush, formats: HashMap::new() })
         }
     }
 

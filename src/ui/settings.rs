@@ -2,6 +2,8 @@
 //! is saved to config.toml and applied immediately.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -18,7 +20,7 @@ use crate::app::{self, Cmd, Ctx};
 use crate::config::Section;
 use crate::render::gfx::Surface;
 use crate::ui::widgets::{Input, Ui, ACCENT};
-use crate::ui::wallpaper::palette;
+use crate::win::{aerial, gallery};
 use crate::util::{from_wide, rect, rgba};
 use crate::win::{autostart, icons};
 
@@ -26,9 +28,6 @@ pub const CLASS: PCWSTR = w!("WinMacDockSettings");
 /// A file picked in a dialog; `lParam` is a `Box<(u32, String)>` (purpose, path).
 pub const WM_APP_PICKED: u32 = WM_APP + 11;
 const PICK_APP: u32 = 1;
-const PICK_VIDEO: u32 = 2;
-const PICK_PHOTO: u32 = 3;
-const PICK_FOLDER: u32 = 4;
 
 const W: f32 = 800.0;
 const H: f32 = 540.0;
@@ -68,6 +67,7 @@ pub struct Settings {
     /// A change made by dragging a slider, applied when the drag ends.
     pending: Option<Section>,
     active: bool,
+    gallery: GalleryUi,
 }
 
 /// Window procedure of the Settings window: removes the system frame
@@ -133,6 +133,7 @@ impl Settings {
             names: HashMap::new(),
             pending: None,
             active: false,
+            gallery: GalleryUi::default(),
         }
     }
 
@@ -164,6 +165,9 @@ impl Settings {
         // Free the surface and icons while closed.
         self.surf = None;
         self.icons.clear();
+        // The previews too; they are read again from disk next time.
+        aerial::forget();
+        self.gallery.forget();
     }
 
     pub fn theme_changed(&mut self, cx: &Ctx) {
@@ -225,19 +229,76 @@ impl Settings {
                     cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
                 }
             }
-            PICK_VIDEO => {
-                cx.cfg.wallpaper.video = path;
-                cx.cfg.wallpaper.mode = "video".into();
-                cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
-            }
-            PICK_PHOTO | PICK_FOLDER => {
-                cx.cfg.wallpaper.photo = path;
-                cx.cfg.wallpaper.mode = "photo".into();
-                cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
-            }
             _ => {}
         }
         self.dirty = true;
+    }
+
+    /// News from the wallpaper gallery's threads.
+    pub fn gallery_event(&mut self, cx: &mut Ctx, ev: gallery::Event) {
+        let g = &mut self.gallery;
+        match ev {
+            gallery::Event::List(Ok(l)) => g.entries = l,
+            gallery::Event::List(Err(why)) => g.problem = why,
+            gallery::Event::Preview(id, w, h, px) => {
+                if let Some(bmp) = cx.gfx.create_bitmap(w, h, &px) {
+                    g.previews.insert(id, (bmp, w as f32, h as f32));
+                }
+            }
+            gallery::Event::Applied(id, done) => {
+                g.busy = None;
+                match done {
+                    Ok(()) => {
+                        cx.cfg.wallpaper.picture = id;
+                        cx.cfg.wallpaper.rotate = false;
+                        stop_film(cx);
+                    }
+                    Err(why) => g.problem = why,
+                }
+            }
+            gallery::Event::Rotating(done) => {
+                g.preparing = false;
+                match done {
+                    Ok(()) => stop_film(cx),
+                    Err(why) => {
+                        g.problem = why;
+                        cx.cfg.wallpaper.rotate = false;
+                        cx.cfg.save();
+                    }
+                }
+            }
+        }
+        self.dirty = self.visible;
+    }
+
+    /// News from the animated wallpapers' threads.
+    pub fn aerial_event(&mut self, cx: &mut Ctx, ev: aerial::Event) {
+        let a = &mut self.gallery.films;
+        match ev {
+            aerial::Event::List(Ok(l)) => a.list = l,
+            aerial::Event::List(Err(why)) => a.problem = why,
+            aerial::Event::Preview(id, w, h, px) => {
+                if self.visible {
+                    if let Some(bmp) = cx.gfx.create_bitmap(w, h, &px) {
+                        a.previews.insert(id, (bmp, w as f32, h as f32));
+                    }
+                }
+            }
+            aerial::Event::Progress(id, got, total) => {
+                if let Some(b) = a.busy.as_mut().filter(|b| b.id == id) {
+                    (b.got, b.total) = (got, total);
+                }
+            }
+            aerial::Event::Done(id, done) => {
+                a.busy = None;
+                a.rescan();
+                match done {
+                    Ok(path) => play_film(cx, &id, path),
+                    Err(why) => a.problem = why,
+                }
+            }
+        }
+        self.dirty = self.visible;
     }
 
     pub fn needs_frame(&self) -> bool {
@@ -319,7 +380,7 @@ impl Settings {
                 2 => menubar(&mut ui, &mut f, extra),
                 3 => spotlight(&mut ui, &mut f, extra),
                 4 => traffic(&mut ui, &mut f),
-                _ => wallpaper(&mut ui, &mut f),
+                _ => wallpaper(&mut ui, &mut f, &mut self.gallery),
             }
             ui.cx.gfx.pop_clip();
             self.content_h = f.y + self.scroll - body.top + 20.0 * s;
@@ -712,168 +773,354 @@ fn traffic(ui: &mut Ui, f: &mut Form) {
     f.note(ui, "don't report their buttons to Windows keep their own.");
 }
 
-thread_local! {
-    /// Rendered wallpaper previews, made once per size.
-    static PREVIEWS: std::cell::RefCell<std::collections::HashMap<(&'static str, u32, u32), Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+/// What the Wallpaper page knows about the gallery.
+#[derive(Default)]
+pub struct GalleryUi {
+    /// The list has been asked for.
+    asked: bool,
+    entries: Vec<gallery::Entry>,
+    /// Previews by picture id, with their size.
+    previews: HashMap<u32, (ID2D1Bitmap, f32, f32)>,
+    /// The picture being fetched to become the wallpaper.
+    busy: Option<u32>,
+    /// All pictures are being fetched for the rotation.
+    preparing: bool,
+    /// What went wrong last.
+    problem: String,
+    /// Pictures (0) or Animated (1); not chosen yet: whichever is in use.
+    tab: Option<usize>,
+    films: AerialUi,
 }
 
-/// A still frame of a built-in wallpaper (a moment that shows it off).
-fn preview(cx: &crate::app::Ctx, key: &'static str, w: u32, h: u32) -> Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap> {
-    PREVIEWS.with(|p| p.borrow_mut().entry((key, w, h)).or_insert_with(|| crate::ui::wallpaper::snapshot(cx, key, 40.0, w.max(1), h.max(1))).clone())
+impl GalleryUi {
+    /// Let go of the previews (Settings is closed); they are asked for again.
+    fn forget(&mut self) {
+        self.asked = false;
+        self.previews.clear();
+        self.films.asked = false;
+        self.films.previews.clear();
+        self.tab = None;
+    }
 }
 
-fn wallpaper(ui: &mut Ui, f: &mut Form) {
+/// A film on its way to this PC.
+struct Download {
+    id: String,
+    got: u64,
+    total: u64,
+    stop: Arc<AtomicBool>,
+}
+
+/// What the Wallpaper page knows about the animated wallpapers.
+#[derive(Default)]
+struct AerialUi {
+    asked: bool,
+    list: Vec<aerial::Film>,
+    /// Previews by film id, with their size.
+    previews: HashMap<String, (ID2D1Bitmap, f32, f32)>,
+    /// The films on disk, and the bytes they take.
+    have: Vec<String>,
+    bytes: u64,
+    /// Which of `aerial::CATEGORIES` is shown.
+    category: usize,
+    busy: Option<Download>,
+    problem: String,
+}
+
+impl AerialUi {
+    fn rescan(&mut self) {
+        (self.have, self.bytes) = aerial::downloaded();
+    }
+}
+
+/// Play this film (it is on disk) as the wallpaper.
+fn play_film(cx: &mut Ctx, id: &str, path: String) {
+    let w = &mut cx.cfg.wallpaper;
+    w.video = path;
+    w.aerial = id.to_string();
+    w.mode = "video".into();
+    cx.cfg.save();
+    cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
+}
+
+/// A picture is the wallpaper now: a film playing over it would hide it.
+fn stop_film(cx: &mut Ctx) {
+    if cx.cfg.wallpaper.mode != "off" {
+        cx.cfg.wallpaper.mode = "off".into();
+        cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
+    }
+    cx.cfg.save();
+}
+
+type Preview = (ID2D1Bitmap, f32, f32);
+
+/// One picture of a grid: the preview cropped to `r` with round corners, a
+/// ring when chosen, and its name below. True when it was clicked.
+fn tile(ui: &mut Ui, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, preview: Option<&Preview>, opacity: f32, selected: bool, name: &str) -> bool {
     let s = ui.s();
-    let g = f.group(ui, 1, 52.0);
-    let cy = row_label(ui, &g, 0, 52.0, "Live wallpaper");
-    let mode = match ui.cx.cfg.wallpaper.mode.as_str() {
-        "shader" => 1,
-        "video" => 2,
-        "photo" => 3,
-        _ => 0,
-    };
-    if let Some(i) = ui.segmented(rect(g.right - 354.0 * s, cy - 14.0 * s, 340.0 * s, 28.0 * s), &["Off", "Animated", "Video", "Photo"], mode) {
-        if i == 2 && ui.cx.cfg.wallpaper.video.is_empty() {
-            pick_file(ui.cx.main, PICK_VIDEO);
-        } else if i == 3 && ui.cx.cfg.wallpaper.photo.is_empty() {
-            pick_file(ui.cx.main, PICK_FOLDER);
-        } else {
-            ui.cx.cfg.wallpaper.mode = ["off", "shader", "video", "photo"][i].into();
-            ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
+    let (tw, th) = (r.right - r.left, r.bottom - r.top);
+    match preview {
+        Some((bmp, bw, bh)) => {
+            // Crop to the tile's shape, like the wallpaper itself fills the screen.
+            let (ba, ta) = (bw / bh, tw / th);
+            let src = if ba > ta {
+                let keep = bh * ta;
+                rect((bw - keep) / 2.0, 0.0, keep, *bh)
+            } else {
+                let keep = bw / ta;
+                rect(0.0, (bh - keep) / 2.0, *bw, keep)
+            };
+            ui.cx.gfx.bitmap_part(bmp, r, src, opacity);
+        }
+        None => {
+            let c = ui.ink(0.07);
+            ui.cx.gfx.fill_rect(r, c);
         }
     }
+    // The page's colour over the corners rounds the picture.
+    let bg = if ui.cx.dark { rgba(0.12, 0.12, 0.13, 1.0) } else { rgba(0.97, 0.97, 0.97, 1.0) };
+    let k = 8.0 * s;
+    ui.cx.gfx.stroke_rrect(rect(r.left - k / 2.0, r.top - k / 2.0, tw + k, th + k), 8.0 * s + k / 2.0, k, bg);
+    if selected {
+        ui.cx.gfx.stroke_rrect(r, 8.0 * s, 3.0 * s, ACCENT);
+    } else if ui.hover(r) {
+        let c = ui.ink(0.35);
+        ui.cx.gfx.stroke_rrect(r, 8.0 * s, 1.5 * s, c);
+    }
+    ui.label(name, 12.5, if selected { 600 } else { 400 }, rect(r.left, r.bottom + 4.0 * s, tw, 22.0 * s), 0);
+    ui.clicked(r)
+}
 
-    let g = f.group(ui, 1, 52.0);
-    let cy = row_label(ui, &g, 0, 52.0, "Animation speed");
-    const SPEEDS: [f32; 3] = [1.0, 5.0, 12.0];
-    let cur = SPEEDS.iter().enumerate().min_by(|a, b| (a.1 - ui.cx.cfg.wallpaper.speed).abs().total_cmp(&(b.1 - ui.cx.cfg.wallpaper.speed).abs())).map_or(1, |p| p.0);
-    if let Some(i) = ui.segmented(rect(g.right - 284.0 * s, cy - 14.0 * s, 270.0 * s, 28.0 * s), &["Calm", "Normal", "Lively"], cur) {
-        ui.cx.cfg.wallpaper.speed = SPEEDS[i];
-        // Takes effect on the next tick; no need to restart the wallpaper.
+const ROTATE_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
+
+fn wallpaper(ui: &mut Ui, f: &mut Form, g: &mut GalleryUi) {
+    let s = ui.s();
+    let tab = *g.tab.get_or_insert((ui.cx.cfg.wallpaper.mode == "video") as usize);
+    if let Some(i) = ui.segmented(rect(f.x, f.y, 260.0 * s, 28.0 * s), &["Pictures", "Animated"], tab) {
+        g.tab = Some(i);
+    }
+    f.y += 44.0 * s;
+    if tab == 0 {
+        pictures(ui, f, g);
+    } else {
+        animated(ui, f, &mut g.films);
+    }
+}
+
+fn animated(ui: &mut Ui, f: &mut Form, a: &mut AerialUi) {
+    let s = ui.s();
+    if !a.asked {
+        a.asked = true;
+        a.problem.clear();
+        a.rescan();
+        aerial::load(ui.cx.main);
+    }
+    let playing = ui.cx.cfg.wallpaper.mode == "video";
+
+    let grp = f.group(ui, 2, 44.0);
+    let mut on = playing;
+    if switch_row(ui, &grp, 0, "Play a film as the wallpaper", &mut on) {
+        a.problem.clear();
+        if !on {
+            stop_film(ui.cx);
+        } else if std::path::Path::new(&ui.cx.cfg.wallpaper.video).is_file() {
+            let (id, path) = (ui.cx.cfg.wallpaper.aerial.clone(), ui.cx.cfg.wallpaper.video.clone());
+            play_film(ui.cx, &id, path);
+        } else {
+            a.problem = "Choose a film below first.".into();
+        }
+    }
+    let mut v = ui.cx.cfg.wallpaper.pause_on_battery;
+    if switch_row(ui, &grp, 1, "Pause on battery power", &mut v) {
+        ui.cx.cfg.wallpaper.pause_on_battery = v;
         ui.cx.cfg.save();
     }
 
-    // Animated wallpapers, grouped (Abstract, Nature, Space), with real previews.
+    if let Some(b) = &a.busy {
+        let name = a.list.iter().find(|x| x.id == b.id).map(|x| x.name.as_str()).unwrap_or("the film");
+        let text = if b.stop.load(Ordering::Relaxed) {
+            "Stopping…".to_string()
+        } else if b.total == 0 {
+            format!("Downloading {name}…")
+        } else {
+            format!("Downloading {name}: {} of {} MB", b.got >> 20, b.total >> 20)
+        };
+        ui.dim_label(&text, 11.5, rect(f.x + 4.0 * s, f.y - 12.0 * s, f.w - 100.0 * s, 20.0 * s), -1);
+        if ui.button(rect(f.x + f.w - 76.0 * s, f.y - 14.0 * s, 76.0 * s, 24.0 * s), "Stop", false) {
+            b.stop.store(true, Ordering::Relaxed);
+        }
+        f.y += 16.0 * s;
+        let track = rect(f.x + 4.0 * s, f.y, f.w - 8.0 * s, 4.0 * s);
+        let c = ui.ink(0.1);
+        ui.cx.gfx.fill_rrect(track, 2.0 * s, c);
+        if b.total > 0 {
+            let done = (b.got as f32 / b.total as f32).clamp(0.0, 1.0);
+            ui.cx.gfx.fill_rrect(rect(track.left, track.top, (f.w - 8.0 * s) * done, 4.0 * s), 2.0 * s, ACCENT);
+        }
+        f.y += 20.0 * s;
+    } else {
+        let status = if !a.problem.is_empty() {
+            a.problem.as_str()
+        } else if playing {
+            "The film plays behind the desktop icons, and rests while a window covers them."
+        } else {
+            "Click a film to download it (about 50 MB to 1 GB, once) and play it as the wallpaper."
+        };
+        f.note(ui, status);
+        if !a.problem.is_empty() && a.list.is_empty() {
+            if ui.button(rect(f.x, f.y, 110.0 * s, 28.0 * s), "Try Again", false) {
+                a.asked = false;
+            }
+            f.y += 40.0 * s;
+        }
+        f.y += 8.0 * s;
+    }
+
+    if let Some(i) = ui.segmented(rect(f.x, f.y, f.w, 28.0 * s), &aerial::CATEGORIES, a.category) {
+        a.category = i;
+    }
+    f.y += 46.0 * s;
     let tw = (f.w - 2.0 * 14.0 * s) / 3.0;
-    let th = tw * 0.6;
-    let mut group = "";
-    let mut col = 0;
-    for &(key, label, grp) in crate::ui::wallpaper::SCENES {
-        if grp != group {
-            if !group.is_empty() {
-                f.y += th + 40.0 * s;
-            }
-            group = grp;
-            col = 0;
-            f.caption(ui, grp);
-        }
-        if col == 3 {
-            // Three to a row; a larger group goes on.
+    let th = (tw * 0.5625).round();
+    let mut n = 0;
+    for film in a.list.iter().filter(|x| x.category == a.category) {
+        if n > 0 && n % 3 == 0 {
             f.y += th + 36.0 * s;
-            col = 0;
         }
-        let r = rect(f.x + col as f32 * (tw + 14.0 * s), f.y, tw, th);
-        col += 1;
-        match preview(ui.cx, key, tw.round() as u32, th.round() as u32) {
-            Some(bmp) => {
-                // Rounded corners: clip with a rounded mask by drawing the border over it.
-                ui.cx.gfx.bitmap(&bmp, r, 1.0);
-                ui.cx.gfx.stroke_rrect(r, 10.0 * s, 1.0, rgba(1.0, 1.0, 1.0, 0.12));
+        let r = rect(f.x + (n % 3) as f32 * (tw + 14.0 * s), f.y, tw, th);
+        n += 1;
+        let here = a.have.contains(&film.id);
+        let coming = a.busy.as_ref().filter(|b| b.id == film.id).map(|b| if b.total > 0 { b.got as f32 / b.total as f32 } else { 0.0 });
+        let selected = playing && ui.cx.cfg.wallpaper.aerial == film.id;
+        let clicked = tile(ui, r, a.previews.get(&film.id), if coming.is_some() { 0.5 } else { 1.0 }, selected, &film.name);
+        if let Some(done) = coming {
+            let track = rect(r.left + 10.0 * s, r.bottom - 14.0 * s, tw - 20.0 * s, 4.0 * s);
+            ui.cx.gfx.fill_rrect(track, 2.0 * s, rgba(0.0, 0.0, 0.0, 0.45));
+            ui.cx.gfx.fill_rrect(rect(track.left, track.top, (tw - 20.0 * s) * done.clamp(0.0, 1.0), 4.0 * s), 2.0 * s, rgba(1.0, 1.0, 1.0, 0.95));
+        } else if !here {
+            // Not on this PC yet: a click downloads it.
+            let dot = rect(r.right - 28.0 * s, r.top + 8.0 * s, 20.0 * s, 20.0 * s);
+            ui.cx.gfx.fill_rrect(dot, 10.0 * s, rgba(0.0, 0.0, 0.0, 0.45));
+            ui.glyph('\u{E896}', 10.0, dot, rgba(1.0, 1.0, 1.0, 0.95));
+        }
+        if clicked && a.busy.is_none() {
+            a.problem.clear();
+            if here {
+                play_film(ui.cx, &film.id, aerial::file(&film.id).to_string_lossy().into_owned());
+            } else {
+                let stop = Arc::new(AtomicBool::new(false));
+                a.busy = Some(Download { id: film.id.clone(), got: 0, total: 0, stop: stop.clone() });
+                aerial::download(ui.cx.main, film.clone(), stop);
             }
-            None => {
-                let colors: Vec<_> = palette(key).iter().map(|c| rgba(c[0], c[1], c[2], 1.0)).collect();
-                ui.cx.gfx.gradient_rrect(r, 10.0 * s, &[colors[0], colors[1], colors[2], colors[3]]);
-            }
-        }
-        let selected = ui.cx.cfg.wallpaper.mode == "shader" && ui.cx.cfg.wallpaper.shader == key;
-        if selected {
-            ui.cx.gfx.stroke_rrect(r, 10.0 * s, 3.0 * s, ACCENT);
-        }
-        ui.label(label, 12.5, if selected { 600 } else { 400 }, rect(r.left, r.bottom + 4.0 * s, tw, 22.0 * s), 0);
-        if ui.clicked(r) {
-            ui.cx.cfg.wallpaper.shader = key.into();
-            ui.cx.cfg.wallpaper.mode = "shader".into();
-            ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
         }
     }
-    f.y += th + 40.0 * s;
-
-    f.caption(ui, "Video wallpaper");
-    let g = f.group(ui, 1, 52.0);
-    let path = ui.cx.cfg.wallpaper.video.clone();
-    let shown = if path.is_empty() { "No video chosen".to_string() } else { path.rsplit('\\').next().unwrap_or(&path).to_string() };
-    ui.label(&shown, 13.0, 400, rect(g.left + 14.0 * s, g.top, g.right - g.left - 170.0 * s, 52.0 * s), -1);
-    if ui.button(rect(g.right - 144.0 * s, g.top + 12.0 * s, 130.0 * s, 28.0 * s), "Choose Video…", false) {
-        pick_file(ui.cx.main, PICK_VIDEO);
+    if a.list.is_empty() && a.problem.is_empty() {
+        ui.dim_label("Loading the films…", 13.0, rect(f.x, f.y, f.w, 40.0 * s), 0);
+        f.y += 40.0 * s;
+    } else if n > 0 {
+        f.y += th + 36.0 * s;
     }
-
-    photos(ui, f);
-
-    let g = f.group(ui, 1, 44.0);
-    let mut v = ui.cx.cfg.wallpaper.pause_on_battery;
-    if switch_row(ui, &g, 0, "Pause while on battery power", &mut v) {
-        ui.cx.cfg.wallpaper.pause_on_battery = v;
-        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
+    f.y += 14.0 * s;
+    if a.bytes > 0 {
+        let films = if a.have.len() == 1 { "1 film".to_string() } else { format!("{} films", a.have.len()) };
+        f.note(ui, &format!("{films} on this PC, {} MB. Removing keeps the one that is playing.", a.bytes >> 20));
+        f.y += 2.0 * s;
+        if ui.button(rect(f.x, f.y, 200.0 * s, 28.0 * s), "Remove Downloaded Films", false) && a.busy.is_none() {
+            let keep = playing.then(|| ui.cx.cfg.wallpaper.aerial.clone());
+            aerial::remove_films(keep.as_deref());
+            a.rescan();
+        }
+        f.y += 46.0 * s;
     }
-    f.note(ui, "The wallpaper also pauses whenever a window covers the whole screen.");
+    f.note(ui, "The films are Apple's aerial screen savers and belong to Apple. They are downloaded");
+    f.note(ui, "from Apple's own server to this PC only, when you choose them.");
 }
 
-/// Photo wallpaper: a picture or a folder; Windows rotates the folder itself.
-fn photos(ui: &mut Ui, f: &mut Form) {
+fn pictures(ui: &mut Ui, f: &mut Form, g: &mut GalleryUi) {
     let s = ui.s();
-    f.caption(ui, "Photo wallpaper");
-    let path = ui.cx.cfg.wallpaper.photo.clone();
-    // Looking at the disk on every frame would stall the page for a big or
-    // slow folder: remember the answer for a moment.
-    thread_local! {
-        static SEEN: std::cell::RefCell<Option<(String, Option<usize>, std::time::Instant)>> = const { std::cell::RefCell::new(None) };
+    if !g.asked {
+        g.asked = true;
+        g.problem.clear();
+        gallery::load(ui.cx.main);
     }
-    let count = SEEN.with(|c| {
-        let mut c = c.borrow_mut();
-        if !c.as_ref().is_some_and(|(p, _, at)| *p == path && at.elapsed().as_secs() < 2) {
-            let n = std::path::Path::new(&path).is_dir().then(|| crate::win::photo::count(&path));
-            *c = Some((path.clone(), n, std::time::Instant::now()));
+
+    let grp = f.group(ui, 2, 48.0);
+    let mut on = ui.cx.cfg.wallpaper.rotate;
+    let cy = row_label(ui, &grp, 0, 48.0, "Change wallpaper automatically");
+    if ui.switch(grp.right - 52.0 * s, cy - 11.0 * s, on) && !g.preparing && !g.entries.is_empty() {
+        on = !on;
+        ui.cx.cfg.wallpaper.rotate = on;
+        ui.cx.cfg.save();
+        g.problem.clear();
+        if on {
+            g.preparing = true;
+            gallery::rotate(ui.cx.main, g.entries.clone(), ui.cx.cfg.wallpaper.rotate_minutes);
+        } else {
+            // Back to one picture: the one chosen last, or the first.
+            let id = ui.cx.cfg.wallpaper.picture;
+            if let Some(e) = g.entries.iter().find(|e| e.id == id).or(g.entries.first()) {
+                g.busy = Some(e.id);
+                gallery::apply(ui.cx.main, e.clone());
+            }
         }
-        c.as_ref().and_then(|x| x.1)
-    });
-    let folder = count.is_some();
-    let g = f.group(ui, if folder { 3 } else { 1 }, 52.0);
-    let name = path.rsplit('\\').next().unwrap_or(&path);
-    let shown = if path.is_empty() {
-        "No photo chosen".to_string()
-    } else if let Some(n) = count {
-        format!("{name} · {n} photos")
+    }
+    let cy = row_label(ui, &grp, 1, 48.0, "Change every");
+    let cur = ROTATE_MINUTES.iter().position(|m| *m >= ui.cx.cfg.wallpaper.rotate_minutes).unwrap_or(ROTATE_MINUTES.len() - 1);
+    if let Some(i) = ui.segmented(rect(grp.right - 344.0 * s, cy - 14.0 * s, 330.0 * s, 28.0 * s), &["1 min", "5 min", "15 min", "30 min", "1 hour"], cur) {
+        ui.cx.cfg.wallpaper.rotate_minutes = ROTATE_MINUTES[i];
+        ui.cx.cfg.save();
+        if on && !g.preparing && !g.entries.is_empty() {
+            g.preparing = true;
+            gallery::rotate(ui.cx.main, g.entries.clone(), ROTATE_MINUTES[i]);
+        }
+    }
+    let status = if !g.problem.is_empty() {
+        g.problem.clone()
+    } else if g.preparing {
+        "Downloading the gallery (about 19 MB, once)…".to_string()
+    } else if g.busy.is_some() {
+        "Downloading the wallpaper…".to_string()
+    } else if on {
+        "Windows changes the wallpaper by itself, also while WinMacDock is closed.".to_string()
     } else {
-        name.to_string()
+        "Click a picture to make it the wallpaper. It is downloaded once and kept.".to_string()
     };
-    ui.label(&shown, 13.0, 400, rect(g.left + 14.0 * s, g.top, g.right - g.left - 270.0 * s, 52.0 * s), -1);
-    if ui.button(rect(g.right - 254.0 * s, g.top + 12.0 * s, 120.0 * s, 28.0 * s), "Choose Folder…", false) {
-        pick_file(ui.cx.main, PICK_FOLDER);
+    f.note(ui, &status);
+    if !g.problem.is_empty() && g.entries.is_empty() {
+        if ui.button(rect(f.x, f.y, 110.0 * s, 28.0 * s), "Try Again", false) {
+            g.asked = false;
+        }
+        f.y += 40.0 * s;
     }
-    if ui.button(rect(g.right - 124.0 * s, g.top + 12.0 * s, 110.0 * s, 28.0 * s), "Choose Photo…", false) {
-        pick_file(ui.cx.main, PICK_PHOTO);
+
+    f.y += 6.0 * s;
+    f.caption(ui, "Wallpapers");
+    // Room for the frame that rounds the pictures' corners.
+    f.y += 8.0 * s;
+    let tw = (f.w - 2.0 * 14.0 * s) / 3.0;
+    let th = (tw * 0.5625).round();
+    let chosen = if on || ui.cx.cfg.wallpaper.mode == "video" { 0 } else { ui.cx.cfg.wallpaper.picture };
+    for (n, e) in g.entries.iter().enumerate() {
+        if n > 0 && n % 3 == 0 {
+            f.y += th + 36.0 * s;
+        }
+        let r = rect(f.x + (n % 3) as f32 * (tw + 14.0 * s), f.y, tw, th);
+        let clicked = tile(ui, r, g.previews.get(&e.id), if g.busy == Some(e.id) { 0.5 } else { 1.0 }, chosen == e.id, &gallery::name(e.id));
+        if clicked && g.busy.is_none() && !g.preparing {
+            g.busy = Some(e.id);
+            g.problem.clear();
+            gallery::apply(ui.cx.main, e.clone());
+        }
     }
-    if !folder {
-        return;
+    if g.entries.is_empty() && g.problem.is_empty() {
+        ui.dim_label("Loading the gallery…", 13.0, rect(f.x, f.y, f.w, 40.0 * s), 0);
+        f.y += 40.0 * s;
+    } else if !g.entries.is_empty() {
+        f.y += th + 36.0 * s;
     }
-    let cy = row_label(ui, &g, 1, 52.0, "Change picture every");
-    const MINUTES: [u32; 4] = [5, 30, 60, 1440];
-    let w = &ui.cx.cfg.wallpaper;
-    let cur = MINUTES.iter().position(|m| *m >= w.photo_minutes).unwrap_or(3);
-    if let Some(i) = ui.segmented(rect(g.right - 304.0 * s, cy - 14.0 * s, 290.0 * s, 28.0 * s), &["5 min", "30 min", "1 hour", "1 day"], cur) {
-        ui.cx.cfg.wallpaper.photo_minutes = MINUTES[i];
-        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
-    }
-    let cy = row_label(ui, &g, 2, 52.0, "Shuffle");
-    let shuffle = ui.cx.cfg.wallpaper.photo_shuffle;
-    if ui.switch(g.right - 182.0 * s, cy - 11.0 * s, shuffle) {
-        ui.cx.cfg.wallpaper.photo_shuffle = !shuffle;
-        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Wallpaper));
-    }
-    if ui.button(rect(g.right - 114.0 * s, cy - 14.0 * s, 100.0 * s, 28.0 * s), "Next Photo", false) {
-        crate::win::photo::next();
-    }
+    f.y += 14.0 * s;
+    f.note(ui, "The pictures belong to their authors. They come from the Muelle project's public");
+    f.note(ui, "gallery on GitHub and are downloaded to this PC only when you choose them.");
 }
 
 // ----------------------------------------------------------------- dialogs
@@ -885,13 +1132,7 @@ fn pick_file(main: HWND, purpose: u32) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let result = (|| -> windows::core::Result<String> {
             let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            let pictures = windows::core::HSTRING::from(crate::win::photo::filter());
-            let (title, filters): (PCWSTR, Vec<(PCWSTR, PCWSTR)>) = match purpose {
-                PICK_APP => (w!("Choose an app to keep in the Dock"), vec![(w!("Apps and shortcuts"), w!("*.exe;*.lnk"))]),
-                PICK_PHOTO => (w!("Choose a photo for the wallpaper"), vec![(w!("Pictures"), PCWSTR(pictures.as_ptr()))]),
-                PICK_FOLDER => (w!("Choose a folder of photos for the wallpaper"), vec![]),
-                _ => (w!("Choose a video for the wallpaper"), vec![(w!("Videos"), w!("*.mp4;*.mov;*.m4v;*.wmv;*.mkv"))]),
-            };
+            let (title, filters): (PCWSTR, Vec<(PCWSTR, PCWSTR)>) = (w!("Choose an app to keep in the Dock"), vec![(w!("Apps and shortcuts"), w!("*.exe;*.lnk"))]);
             if !filters.is_empty() {
                 let specs: Vec<COMDLG_FILTERSPEC> = filters.iter().map(|(n, p)| COMDLG_FILTERSPEC { pszName: *n, pszSpec: *p }).collect();
                 dlg.SetFileTypes(&specs)?;
@@ -899,8 +1140,7 @@ fn pick_file(main: HWND, purpose: u32) {
             dlg.SetTitle(title)?;
             // Shortcuts should come back as the .lnk itself, not their target.
             let opts = dlg.GetOptions()?;
-            let pick = if purpose == PICK_FOLDER { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
-            dlg.SetOptions(opts | FOS_NODEREFERENCELINKS | pick)?;
+            dlg.SetOptions(opts | FOS_NODEREFERENCELINKS | FOS_FILEMUSTEXIST)?;
             dlg.Show(None)?;
             let item = dlg.GetResult()?;
             let p = item.GetDisplayName(SIGDN_FILESYSPATH)?;

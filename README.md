@@ -1,16 +1,12 @@
 # WinMacDock
 
-A light macOS-style desktop for Windows 11, written in Rust + Win32 (no WebView, no .NET). One `.exe` of about 700 KB, one process.
+A light macOS-style desktop for Windows 11, written in Rust + Win32 (no WebView, no .NET). One `.exe` of about 1.3 MB, one process.
 
-![Desktop with the menu bar, Dock and the Aurora live wallpaper](docs/screenshots/desktop.jpg)
+![Desktop with the menu bar and Dock](docs/screenshots/desktop.jpg)
 
 | Genie minimize into the Dock | Launchpad with folders |
 |---|---|
 | ![A window flowing into its Dock icon](docs/screenshots/genie.jpg) | ![Launchpad](docs/screenshots/launchpad.jpg) |
-
-**Live wallpapers** (GPU shaders, a few MB of RAM):
-
-![Aurora, Galaxy, Nebula, Borealis, Ocean and Mountains wallpapers](docs/screenshots/wallpapers.jpg)
 
 ## Install
 
@@ -70,8 +66,8 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
 - **Genie minimize**: every minimized window flows into its Dock icon along an S-shaped curve, whether it is minimized from the Dock, the yellow button, Win+Down or the app itself (Windows' own minimize animation is turned off while WinMacDock runs).
 - **Window previews**: hover a running app in the Dock to see live thumbnails of its windows; click one to switch, or its × to close it.
 - **Power menu** (menu-bar logo): Sleep, Hibernate (when enabled on the PC), Restart…, Shut Down…, Lock Screen and Log Out…; the last three ask first.
-- **Live wallpaper**: twelve animated wallpapers in three groups (Abstract, Nature, Space), with a Calm / Normal / Lively speed setting, or a video of your choice. It pauses when the desktop is covered, the screen is locked or (optionally) the PC runs on battery.
-- **Photo wallpaper**: one photo, or a folder of photos that changes every 5 minutes, 30 minutes, 1 hour or 1 day, in order or shuffled. Windows shows and changes the photos itself, so this costs nothing and keeps working when WinMacDock is closed. Choosing a photo replaces any slideshow set in Windows Settings.
+- **Wallpaper gallery**: 24 pictures to choose from in Settings, or all of them in turn every 1 minute to 1 hour. Windows shows and changes the pictures itself, so this costs nothing and keeps working when WinMacDock is closed. Choosing a picture replaces any slideshow set in Windows Settings.
+- **Animated wallpaper**: Apple's aerial films (landscapes, cities, underwater, space; 139 of them) played behind the desktop icons. A film is downloaded when you choose it (about 50 MB to 1 GB) and played from disk. It pauses when the desktop is covered, the screen is locked or (optionally) the PC runs on battery.
 - **Several displays**: every display gets the menu bar and wallpaper; the Dock follows the pointer to the display you use.
 
 ## Starting with Windows
@@ -116,7 +112,7 @@ Measured on a laptop with Intel Iris Xe graphics, 1920×1080 at 125%:
 | State | RAM (working set) | CPU |
 |---|---|---|
 | Idle, wallpaper paused | about 20 MB | under 1% of one core |
-| Video wallpaper playing | about 60 MB | about 11% of one core |
+| Animated wallpaper (a 1080p film) | about 30 MB while paused, up to about 180 MB after playing | not measured for these films |
 
 The Dock and Launchpad animate at 60 fps on that machine.
 
@@ -129,6 +125,13 @@ The Dock and Launchpad animate at 60 fps on that machine.
 - Another program that also hosts tray icons can hold that role first, for example another dock app. In that case WinMacDock leaves it alone and shows no tray icons.
 - Finder is deliberately small: search looks only in the folder on show, there are no picture thumbnails or column view, and a folder's size is not added up. Network places and phones are reached through File Explorer.
 - WinMacDock uses no Apple artwork. App icons come from Windows.
+
+## Wallpapers
+
+No wallpaper is part of this project or its installer; they are downloaded to your PC when you choose them in Settings.
+
+- The pictures come from the public gallery of the [Muelle](https://github.com/crafter-station/Muelle) project and belong to their authors (see its `wallpapers/SOURCES.md`). Each download is checked against the gallery's size and SHA-256.
+- The films are Apple's aerial screen savers. They belong to Apple, which gives no licence for other uses; WinMacDock only downloads them from Apple's own server, the way an Apple TV does, and Apple may change or remove that at any time. Do not pass them on.
 
 ## License
 

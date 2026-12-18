@@ -14,19 +14,12 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
 
 use crate::app::Ctx;
-use crate::ui::wallpaper;
 
 const W: u32 = 64;
 
 /// The wallpaper as currently seen on the desktop, blurred, for a `sw`×`sh` screen.
 pub fn wallpaper(cx: &Ctx, sw: i32, sh: i32) -> Option<ID2D1Bitmap> {
     let h = ((W as f32 * sh as f32 / sw.max(1) as f32).round() as u32).max(1);
-    if cx.cfg.wallpaper.mode == "shader" {
-        // The live wallpaper is a shader: render the same scene, tiny, at the same moment.
-        if let Some(bmp) = wallpaper::snapshot(cx, &cx.cfg.wallpaper.shader, cx.wallpaper_time, W, h) {
-            return Some(bmp);
-        }
-    }
     // Decoding the picture takes a while; do it once per picture.
     let path = wallpaper_path()?;
     let name = String::from_utf16_lossy(&path[..path.iter().position(|&c| c == 0).unwrap_or(path.len())]);

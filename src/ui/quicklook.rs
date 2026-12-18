@@ -61,7 +61,7 @@ pub fn load(main: HWND, serial: u32, path: String, ext: String, max: u32) {
 }
 
 /// A picture, shrunk to fit `max`×`max`.
-unsafe fn image(path: &str, max: u32) -> Option<(u32, u32, Vec<u8>)> {
+pub unsafe fn image(path: &str, max: u32) -> Option<(u32, u32, Vec<u8>)> {
     let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
     let dec = factory.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
     let frame = dec.GetFrame(0).ok()?;

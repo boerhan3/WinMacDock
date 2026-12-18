@@ -151,8 +151,6 @@ pub struct Ctx {
     pub icon_loader: IconLoader,
     /// Background thread for slow system calls.
     pub sys: Worker,
-    /// Animation time of the live wallpaper, so overlays can show the same picture.
-    pub wallpaper_time: f32,
     apps_scanned: Option<Instant>,
     apps_scanning: bool,
 }
@@ -291,7 +289,6 @@ pub fn run(opts: RunOptions) -> Result<()> {
             apps: Vec::new(),
             icon_loader: IconLoader::new(main),
             sys: Worker::new(main),
-            wallpaper_time: 0.0,
             apps_scanned: None,
             apps_scanning: false,
         };
@@ -680,11 +677,6 @@ impl App {
                 wp.shutdown();
             }
             self.wallpaper = Wallpaper::new(&self.cx);
-            // Windows shows (and rotates) photos itself; only tell it when they change.
-            let w = &self.cx.cfg.wallpaper;
-            if !all && w.mode == "photo" && !w.photo.is_empty() {
-                crate::win::photo::apply(w.photo.clone(), w.photo_minutes, w.photo_shuffle);
-            }
             if self.wallpaper.is_some() {
                 unsafe {
                     SetTimer(Some(self.cx.main), TIMER_WALLPAPER, wallpaper::ACTIVE_MS, None);
@@ -872,7 +864,6 @@ impl App {
             WM_TIMER if wp.0 == TIMER_WALLPAPER => {
                 if let Some(wall) = &mut self.wallpaper {
                     let next = wall.tick(&self.cx, status::on_battery());
-                    self.cx.wallpaper_time = wall.time();
                     unsafe {
                         SetTimer(Some(self.cx.main), TIMER_WALLPAPER, next, None);
                     }
@@ -949,6 +940,14 @@ impl App {
                 return Some(LRESULT(1));
             }
             crate::win::weather::WM_APP_WEATHER => self.dock.weather_changed(),
+            crate::win::gallery::WM_APP_GALLERY => {
+                let ev = unsafe { Box::from_raw(lp.0 as *mut crate::win::gallery::Event) };
+                self.settings.gallery_event(&mut self.cx, *ev);
+            }
+            crate::win::aerial::WM_APP_AERIAL => {
+                let ev = unsafe { Box::from_raw(lp.0 as *mut crate::win::aerial::Event) };
+                self.settings.aerial_event(&mut self.cx, *ev);
+            }
             crate::win::sysinfo::WM_APP_PRIVACY => {
                 if let Some(bar) = &mut self.menubar {
                     bar.privacy_changed();

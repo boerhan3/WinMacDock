@@ -14,6 +14,9 @@ mod win {
     pub mod desktop;
     pub mod dirlist;
     pub mod fsops;
+    pub mod aerial;
+    pub mod gallery;
+    pub mod json;
     pub mod glass;
     pub mod icons;
     pub mod monitors;
@@ -66,23 +69,6 @@ fn main() {
         ui::minfx::snap_test();
         return;
     }
-    if let Some(i) = args.iter().position(|a| a == "--render-frames") {
-        let a = |k: usize| args.get(i + k).cloned().unwrap_or_default();
-        let num = |k: usize, d: f32| a(k).parse::<f32>().unwrap_or(d);
-        let r = ui::wallpaper::render_frames(&a(1), &a(2), num(3, 1080.0) as u32, num(4, 1920.0) as u32, num(5, 30.0) as u32, num(6, 40.0), num(7, 0.2));
-        if let Err(e) = r {
-            util::log(&format!("render-frames: {e}"));
-        }
-        return;
-    }
-    if let Some(i) = args.iter().position(|a| a == "--render-wallpapers") {
-        let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
-        if let Err(e) = ui::wallpaper::render_all_to(&dir) {
-            util::log(&format!("render-wallpapers: {e}"));
-        }
-        return;
-    }
-
     // `--restore` puts the Windows taskbar back after a crash or forced kill.
     if has("--restore") {
         win::taskbar::restore();
