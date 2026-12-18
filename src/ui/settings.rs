@@ -497,6 +497,23 @@ fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D
         ui.cx.cfg.dock.minimized = v;
         ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
     }
+    let on = ui.cx.cfg.dock.clock_weather;
+    let g = f.group(ui, if on { 2 } else { 1 }, 44.0);
+    let mut v = on;
+    if switch_row(ui, &g, 0, "Clock and weather in the Dock", &mut v) {
+        ui.cx.cfg.dock.clock_weather = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+    }
+    if on {
+        let cy = row_label(ui, &g, 1, 44.0, "Temperature");
+        let cur = ui.cx.cfg.dock.fahrenheit as usize;
+        if let Some(i) = ui.segmented(rect(g.right - 134.0 * s, cy - 14.0 * s, 120.0 * s, 28.0 * s), &["°C", "°F"], cur) {
+            ui.cx.cfg.dock.fahrenheit = i == 1;
+            ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+        }
+    }
+    f.note(ui, "The weather comes from open-meteo.com, which is sent your position rounded to about 10 km.");
+    f.y += 14.0 * s;
     f.note(ui, "Drop files on an app in the Dock to open them there, or on the Recycle Bin to delete them.");
 
     f.caption(ui, "Apps in the Dock");

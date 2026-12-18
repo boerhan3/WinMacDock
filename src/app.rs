@@ -834,7 +834,9 @@ impl App {
                         SetTimer(Some(self.cx.main), TIMER_CLOCK, next, None);
                     }
                 }
+                self.dock.tick_clock(&self.cx);
             }
+            crate::win::weather::WM_APP_WEATHER => self.dock.weather_changed(),
             crate::win::sysinfo::WM_APP_PRIVACY => {
                 if let Some(bar) = &mut self.menubar {
                     bar.privacy_changed();

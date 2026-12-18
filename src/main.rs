@@ -29,6 +29,7 @@ mod win {
     pub mod touch;
     pub mod tracker;
     pub mod trayhost;
+    pub mod weather;
     pub mod wifi;
     pub mod bluetooth;
 }

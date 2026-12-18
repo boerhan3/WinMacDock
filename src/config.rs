@@ -137,6 +137,12 @@ pub struct DockCfg {
     pub downloads: bool,
     /// Minimized windows get their own place (a small picture) in the Dock.
     pub minimized: bool,
+    /// A tile with the time and the weather (the weather uses the network).
+    pub clock_weather: bool,
+    pub fahrenheit: bool,
+    /// Where to show the weather for; 0, 0 asks Windows where the PC is.
+    pub latitude: f64,
+    pub longitude: f64,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -225,6 +231,10 @@ impl Default for DockCfg {
             smart_hide: false,
             downloads: true,
             minimized: true,
+            clock_weather: false,
+            fahrenheit: false,
+            latitude: 0.0,
+            longitude: 0.0,
         }
     }
 }

@@ -24,6 +24,8 @@ const BOUNCE_PERIOD: f32 = 0.55;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Kind {
+    /// The time and the weather.
+    Clock,
     Launchpad,
     App,
     Sep,
@@ -122,6 +124,8 @@ pub struct Dock {
     handle: Option<(HWND, Surface)>,
     /// Finger on the Dock: where and when it came down.
     press: Option<(f32, f32, Instant)>,
+    /// When the weather was last asked for.
+    weather_at: Option<Instant>,
 }
 
 fn metrics(cx: &Ctx) -> Metrics {
@@ -192,8 +196,10 @@ impl Dock {
             touch: cx.touch,
             handle: None,
             press: None,
+            weather_at: None,
         };
         dock.rebuild(cx);
+        dock.tick_clock(cx);
         // Files dropped on the Dock open in an app or go to the Recycle Bin.
         droptarget::register(dock.glass.hwnd, dock.hwnd);
         droptarget::register(dock.hwnd, dock.hwnd);
@@ -398,7 +404,12 @@ impl Dock {
     /// Rebuild the item list from the config (pinned apps), then add running apps.
     pub fn rebuild(&mut self, cx: &mut Ctx) {
         let px = Self::icon_px(cx);
-        let mut items = vec![Item::fixed(Kind::Launchpad, "Launchpad", None)];
+        let mut items = Vec::new();
+        if cx.cfg.dock.clock_weather {
+            items.push(Item::fixed(Kind::Clock, &clock_label(), None));
+            self.weather_at = None;
+        }
+        items.push(Item::fixed(Kind::Launchpad, "Launchpad", None));
         for p in cx.cfg.dock.pinned.clone() {
             let lower = p.to_lowercase();
             let key = if let Some(id) = lower.strip_prefix("shell:appsfolder\\") {
@@ -875,6 +886,7 @@ impl Dock {
         match it.kind {
             Kind::Launchpad => cx.cmds.push(Cmd::Launchpad),
             Kind::Downloads => self.downloads_menu(cx, menu),
+            Kind::Clock => shell_open("https://www.msn.com/weather/forecast"),
             Kind::MinWin => cx.cmds.push(Cmd::Activate(HWND(it.win as *mut _))),
             Kind::Trash => shell_open("shell:RecycleBinFolder"),
             Kind::Sep => {}
@@ -934,8 +946,8 @@ impl Dock {
         if d.active {
             self.cursor = x;
             self.mag.set(1.0);
-            // Apps live between Launchpad (first) and the separator.
-            let first = 1;
+            // Apps live between Launchpad and the separator.
+            let first = self.items.iter().position(|it| it.kind == Kind::Launchpad).map_or(0, |i| i + 1);
             let sep = self.items.iter().position(|it| it.kind == Kind::Sep).unwrap_or(self.items.len());
             let center = |lay: &Lay, j: usize| lay.slots.get(j).map(|&(l, w, _)| l + w / 2.0);
             loop {
@@ -1062,6 +1074,28 @@ impl Dock {
         }
         let y = self.win_y + (self.lay.panel.1 - 10.0 * cx.s) as i32;
         menu.show(cx, items, self.win_x + x as i32, y, Anchor::Above, MENU_TAG_DOCK);
+    }
+
+    /// Once a minute: the clock tile changes, and the weather is asked for
+    /// again every half hour.
+    pub fn tick_clock(&mut self, cx: &Ctx) {
+        let Some(it) = self.items.iter_mut().find(|i| i.kind == Kind::Clock) else { return };
+        it.name = clock_label();
+        if self.weather_at.is_none_or(|t| t.elapsed().as_secs() >= 30 * 60) {
+            self.weather_at = Some(Instant::now());
+            let d = &cx.cfg.dock;
+            let fixed = (d.latitude != 0.0 || d.longitude != 0.0).then_some((d.latitude, d.longitude));
+            crate::win::weather::refresh(cx.main, fixed);
+        }
+        self.dirty = true;
+    }
+
+    /// New weather arrived.
+    pub fn weather_changed(&mut self) {
+        if let Some(it) = self.items.iter_mut().find(|i| i.kind == Kind::Clock) {
+            it.name = clock_label();
+            self.dirty = true;
+        }
     }
 
     /// The Downloads stack: the newest files, newest first, above the Dock.
@@ -1255,6 +1289,7 @@ impl Dock {
             let r = rect(x, y, size, size);
             match (&it.icon, it.kind) {
                 (_, Kind::Launchpad) => draw_launchpad(cx, x, y, size, a),
+                (_, Kind::Clock) => draw_clock(cx, x, y, size, a),
                 (thumb, Kind::MinWin) => {
                     // The window's picture, fitted into the icon's square, with
                     // its app's icon in the corner.
@@ -1349,6 +1384,107 @@ impl Item {
 }
 
 /// Our own Launchpad glyph: a rounded tile with a 3×3 grid of colored dots.
+fn local_time() -> windows::Win32::Foundation::SYSTEMTIME {
+    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
+}
+
+/// "Fri 18 Dec · Partly cloudy", the clock tile's label.
+fn clock_label() -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let t = local_time();
+    let date = format!("{} {} {}", DAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize + 11) % 12]);
+    match crate::win::weather::current() {
+        Some(w) => format!("{date} · {}", w.sky.name(w.day)),
+        None => date,
+    }
+}
+
+/// The clock tile: the time over the weather (or the date until it is known).
+fn draw_clock(cx: &mut Ctx, x: f32, y: f32, size: f32, a: f32) {
+    let inset = size * 0.06;
+    let tile = rect(x + inset, y + inset, size - inset * 2.0, size - inset * 2.0);
+    let weather = crate::win::weather::current();
+    let night = weather.is_some_and(|w| !w.day);
+    let (top, bottom) = if night { (rgba(0.10, 0.12, 0.30, a), rgba(0.22, 0.20, 0.42, a)) } else { (rgba(0.16, 0.48, 0.92, a), rgba(0.40, 0.72, 0.98, a)) };
+    cx.gfx.gradient_rrect(tile, size * 0.22, &[top, top, bottom, bottom]);
+    cx.gfx.stroke_rrect(tile, size * 0.22, 1.0, rgba(1.0, 1.0, 1.0, 0.18 * a));
+    let t = local_time();
+    let hour = if cx.cfg.menubar.clock_24h { t.wHour } else { (t.wHour + 11) % 12 + 1 };
+    let white = rgba(1.0, 1.0, 1.0, a);
+    cx.gfx.text(&format!("{hour}:{:02}", t.wMinute), size * 0.27, 600, rect(x, y + size * 0.13, size, size * 0.34), 0, white);
+    let row = rect(x, y + size * 0.50, size, size * 0.34);
+    match weather {
+        Some(w) => {
+            let deg = if cx.cfg.dock.fahrenheit { w.temp * 9.0 / 5.0 + 32.0 } else { w.temp };
+            draw_sky(cx, w.sky, w.day, x + size * 0.32, y + size * 0.67, size * 0.13, a);
+            cx.gfx.text(&format!("{}°", deg.round() as i32), size * 0.21, 500, rect(x + size * 0.46, row.top, size * 0.44, size * 0.34), 0, white);
+        }
+        None => {
+            const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            cx.gfx.text(&format!("{} {}", t.wDay, MONTHS[(t.wMonth as usize + 11) % 12]), size * 0.19, 500, row, 0, rgba(1.0, 1.0, 1.0, 0.85 * a));
+        }
+    }
+}
+
+/// A small weather picture centred on (cx0, cy0), about 2r wide.
+fn draw_sky(cx: &Ctx, sky: crate::win::weather::Sky, day: bool, cx0: f32, cy0: f32, r: f32, a: f32) {
+    use crate::win::weather::Sky;
+    let g = &cx.gfx;
+    let sun = |x: f32, y: f32, k: f32| {
+        if day {
+            let c = rgba(1.0, 0.84, 0.25, a);
+            g.fill_circle(x, y, r * 0.5 * k, c);
+            for i in 0..8 {
+                let (sn, cs) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                g.line(x + cs * r * 0.68 * k, y + sn * r * 0.68 * k, x + cs * r * 0.95 * k, y + sn * r * 0.95 * k, (r * 0.14).max(1.0), c);
+            }
+        } else {
+            g.fill_circle(x, y, r * 0.62 * k, rgba(0.98, 0.95, 0.80, a));
+            g.fill_circle(x + r * 0.3 * k, y - r * 0.2 * k, r * 0.52 * k, rgba(0.14, 0.14, 0.34, a));
+        }
+    };
+    let cloud = |y: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F| {
+        g.fill_circle(cx0 - r * 0.42, y + r * 0.12, r * 0.38, c);
+        g.fill_circle(cx0 + r * 0.05, y - r * 0.12, r * 0.50, c);
+        g.fill_circle(cx0 + r * 0.50, y + r * 0.14, r * 0.34, c);
+        g.fill_rrect(rect(cx0 - r * 0.50, y + r * 0.05, r * 1.05, r * 0.45), r * 0.2, c);
+    };
+    let white = rgba(1.0, 1.0, 1.0, a);
+    let grey = rgba(0.86, 0.89, 0.94, a);
+    match sky {
+        Sky::Clear => sun(cx0, cy0, 1.0),
+        Sky::Partly => {
+            sun(cx0 + r * 0.35, cy0 - r * 0.3, 0.75);
+            cloud(cy0 + r * 0.15, white);
+        }
+        Sky::Cloudy => cloud(cy0, white),
+        Sky::Fog => {
+            for i in 0..3 {
+                let y = cy0 + (i as f32 - 1.0) * r * 0.5;
+                g.line(cx0 - r * 0.8, y, cx0 + r * 0.8, y, (r * 0.2).max(1.0), grey);
+            }
+        }
+        Sky::Rain | Sky::Snow | Sky::Storm => {
+            cloud(cy0 - r * 0.3, grey);
+            for i in 0..3 {
+                let x = cx0 + (i as f32 - 1.0) * r * 0.45;
+                match sky {
+                    Sky::Rain => g.line(x + r * 0.1, cy0 + r * 0.4, x - r * 0.1, cy0 + r * 0.9, (r * 0.14).max(1.0), rgba(0.75, 0.90, 1.0, a)),
+                    Sky::Snow => g.fill_circle(x, cy0 + r * 0.7, r * 0.13, white),
+                    _ if i == 1 => {
+                        let c = rgba(1.0, 0.85, 0.25, a);
+                        g.line(x + r * 0.15, cy0 + r * 0.3, x - r * 0.12, cy0 + r * 0.65, (r * 0.16).max(1.0), c);
+                        g.line(x - r * 0.12, cy0 + r * 0.65, x + r * 0.12, cy0 + r * 0.65, (r * 0.16).max(1.0), c);
+                        g.line(x + r * 0.12, cy0 + r * 0.65, x - r * 0.15, cy0 + r * 1.0, (r * 0.16).max(1.0), c);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 fn draw_launchpad(cx: &Ctx, x: f32, y: f32, size: f32, a: f32) {
     let inset = size * 0.06;
     let tile = rect(x + inset, y + inset, size - inset * 2.0, size - inset * 2.0);
