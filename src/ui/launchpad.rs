@@ -100,7 +100,10 @@ pub struct Launchpad {
     /// Folder id -> app indices / config keys of its apps.
     folder_apps: HashMap<u32, Vec<usize>>,
     folder_keys: HashMap<u32, Vec<String>>,
-    icons: HashMap<usize, Option<ID2D1Bitmap>>,
+    /// Icons by launch target; `None` while one is being loaded. They are
+    /// kept while Launchpad is closed so it opens complete (see `trim`).
+    icons: HashMap<String, Option<ID2D1Bitmap>>,
+    hidden_at: Option<Instant>,
     query: String,
     open: Spring,
     page: Spring,
@@ -109,7 +112,7 @@ pub struct Launchpad {
     dirty: bool,
     /// Bumped whenever cached icon indices become invalid.
     generation: u32,
-    /// Icons arrived; redrawn once the open animation has settled.
+    /// Icons arrived and are not on screen yet.
     icons_dirty: bool,
     /// Picking apps: every installed app is listed and a click toggles it.
     adding: bool,
@@ -138,6 +141,7 @@ impl Launchpad {
             folder_apps: HashMap::new(),
             folder_keys: HashMap::new(),
             icons: HashMap::new(),
+            hidden_at: None,
             query: String::new(),
             open: Spring::new(0.0, 260.0, 30.0),
             page: Spring::new(0.0, 220.0, 28.0),
@@ -219,30 +223,63 @@ impl Launchpad {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
-        // Give the memory back: full-screen surface and all icon bitmaps.
+        // Give the full-screen surface back. The icons stay for a while, so
+        // opening again shows them at once.
         self.surf = None;
         self.backdrop = None;
-        self.icons.clear();
         self.pos.clear();
         self.fpos.clear();
-        self.generation = self.generation.wrapping_add(1);
+        self.adding = false;
+        self.query.clear();
+        self.hidden_at = Some(Instant::now());
+    }
+
+    /// Called now and then: drop the icons of a Launchpad not opened lately.
+    pub fn trim(&mut self) {
+        if !self.visible && self.hidden_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(600)) {
+            self.hidden_at = None;
+            self.icons.clear();
+        }
+    }
+
+    /// Ask for the icons of the first page, so they are there when Launchpad opens.
+    fn preload(&mut self, cx: &Ctx) {
+        let px = Self::grid(cx).icon.ceil() as i32;
+        for i in 0..self.shown.len().min(PER_PAGE) {
+            match self.shown[i] {
+                Entry::App(ai) => self.request_icon(cx, ai, px),
+                Entry::Folder(id) => {
+                    for ai in self.folder_apps.get(&id).map(|v| v.iter().take(9).copied().collect::<Vec<_>>()).unwrap_or_default() {
+                        self.request_icon(cx, ai, px);
+                    }
+                }
+            }
+        }
     }
 
     /// The shared app list was replaced; cached indices are stale.
     pub fn apps_changed(&mut self, cx: &mut Ctx) {
-        self.icons.clear();
+        // Loads still under way carry indices into the old list.
+        self.icons.retain(|_, bmp| bmp.is_some());
         self.generation = self.generation.wrapping_add(1);
         if self.visible {
             self.end_drag(cx, false);
-            self.refilter(cx);
         }
+        // Same page as before; only the indices behind the icons changed.
+        self.rebuild(cx);
+        self.pos.clear();
+        self.fpos.clear();
+        self.preload(cx);
     }
 
     /// A background icon load finished.
-    pub fn icon_ready(&mut self, generation: u32, index: usize, bmp: Option<ID2D1Bitmap>) {
-        if generation == self.generation && self.visible {
-            self.icons.insert(index, bmp);
-            self.icons_dirty = true;
+    pub fn icon_ready(&mut self, cx: &Ctx, generation: u32, index: usize, bmp: Option<ID2D1Bitmap>) {
+        if generation != self.generation {
+            return;
+        }
+        if let Some(app) = cx.apps.get(index) {
+            self.icons.insert(app.launch.clone(), bmp);
+            self.icons_dirty = self.visible;
         }
     }
 
@@ -468,8 +505,6 @@ impl Launchpad {
         self.folder = None;
         self.adding = on;
         self.query.clear();
-        self.icons.clear();
-        self.generation = self.generation.wrapping_add(1);
         self.refilter(cx);
     }
 
@@ -990,14 +1025,15 @@ impl Launchpad {
     // ---- drawing ---------------------------------------------------------------
 
     fn request_icon(&mut self, cx: &Ctx, ai: usize, px: i32) {
-        if !self.icons.contains_key(&ai) {
-            self.icons.insert(ai, None);
-            cx.icon_loader.request(icons::icon_id(ICON_CONSUMER, self.generation, ai), &cx.apps[ai].launch, px);
+        let launch = &cx.apps[ai].launch;
+        if !self.icons.contains_key(launch.as_str()) {
+            self.icons.insert(launch.clone(), None);
+            cx.icon_loader.request(icons::icon_id(ICON_CONSUMER, self.generation, ai), launch, px);
         }
     }
 
     fn draw_app_icon(&self, cx: &mut Ctx, ai: usize, r: D2D_RECT_F, a: f32) {
-        match self.icons.get(&ai) {
+        match self.icons.get(cx.apps[ai].launch.as_str()) {
             Some(Some(bmp)) => cx.gfx.bitmap(bmp, r, a),
             _ => {
                 let size = r.right - r.left;
@@ -1041,10 +1077,11 @@ impl Launchpad {
         if !self.visible {
             return;
         }
-        // Content changes, page slides, drags and folder animations need a
-        // redraw; the zoom and fade of opening/closing are done by the compositor.
+        // Content changes, page slides, drags, folder animations and icons that
+        // arrived need a redraw; the zoom and fade of opening/closing are done
+        // by the compositor.
         let folder_anim = self.folder.as_ref().is_some_and(|f| f.anim.active());
-        let redraw = self.dirty || self.page.active() || self.drag.is_some() || self.moving || folder_anim || (self.icons_dirty && !self.open.active());
+        let redraw = self.dirty || self.page.active() || self.drag.is_some() || self.moving || folder_anim || self.icons_dirty;
         if redraw {
             self.icons_dirty = false;
         }

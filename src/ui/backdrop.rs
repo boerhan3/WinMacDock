@@ -27,18 +27,38 @@ pub fn wallpaper(cx: &Ctx, sw: i32, sh: i32) -> Option<ID2D1Bitmap> {
             return Some(bmp);
         }
     }
-    let pixels = image_pixels(W, h)?;
-    cx.gfx.create_bitmap(W, h, &pixels)
+    // Decoding the picture takes a while; do it once per picture.
+    let path = wallpaper_path()?;
+    let name = String::from_utf16_lossy(&path[..path.iter().position(|&c| c == 0).unwrap_or(path.len())]);
+    let stamp = std::fs::metadata(&name).and_then(|m| m.modified()).ok();
+    if let Some((_, bmp)) = KEPT.with_borrow(|k| k.clone()).filter(|(key, _)| *key == (name.clone(), stamp, h)) {
+        return Some(bmp);
+    }
+    let pixels = image_pixels(&path, W, h)?;
+    let bmp = cx.gfx.create_bitmap(W, h, &pixels)?;
+    KEPT.set(Some(((name, stamp, h), bmp.clone())));
+    Some(bmp)
 }
 
-/// Windows' own wallpaper image, cropped to fill and shrunk to `w`×`h` (BGRA).
-fn image_pixels(w: u32, h: u32) -> Option<Vec<u8>> {
+type Key = (String, Option<std::time::SystemTime>, u32);
+
+thread_local! {
+    /// The last blurred picture and what it was made from.
+    static KEPT: std::cell::RefCell<Option<(Key, ID2D1Bitmap)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The file Windows shows as the wallpaper (NUL-terminated).
+fn wallpaper_path() -> Option<[u16; 520]> {
     let mut path = [0u16; 520];
     unsafe {
         SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, Some(path.as_mut_ptr() as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
-        if path[0] == 0 {
-            return None;
-        }
+    }
+    (path[0] != 0).then_some(path)
+}
+
+/// Windows' own wallpaper image, cropped to fill and shrunk to `w`×`h` (BGRA).
+fn image_pixels(path: &[u16; 520], w: u32, h: u32) -> Option<Vec<u8>> {
+    unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let dec = factory.CreateDecoderFromFilename(PCWSTR(path.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
         let frame = dec.GetFrame(0).ok()?;

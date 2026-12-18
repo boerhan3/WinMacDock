@@ -845,6 +845,9 @@ impl App {
                     let _ = KillTimer(Some(self.cx.main), TIMER_TRIM);
                     let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
                 }
+                // A quiet moment: learn which apps are installed, so Launchpad
+                // and Spotlight have them (and Launchpad its icons) when opened.
+                self.cx.request_apps();
             }
             WM_TIMER if wp.0 == TIMER_CLOCK => {
                 // The Dock's clock tile ticks with or without the menu bar.
@@ -856,6 +859,7 @@ impl App {
                     SetTimer(Some(self.cx.main), TIMER_CLOCK, next, None);
                 }
                 self.dock.tick_clock(&self.cx);
+                self.launchpad.trim();
             }
             WM_APP_MOVED => self.dock.check_covered(&self.cx),
             crate::win::weather::WM_APP_WEATHER => self.dock.weather_changed(),
@@ -904,7 +908,7 @@ impl App {
                 let bmp = if icon.pixels.is_empty() { None } else { self.cx.gfx.create_bitmap(icon.w, icon.h, &icon.pixels) };
                 let (consumer, generation, index) = icons::split_icon_id(icon.id);
                 match consumer {
-                    crate::ui::launchpad::ICON_CONSUMER => self.launchpad.icon_ready(generation, index, bmp),
+                    crate::ui::launchpad::ICON_CONSUMER => self.launchpad.icon_ready(&self.cx, generation, index, bmp),
                     crate::ui::spotlight::ICON_CONSUMER => self.spotlight.icon_ready(generation, index, bmp),
                     _ => {}
                 }
