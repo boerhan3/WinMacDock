@@ -124,21 +124,36 @@ unsafe fn open_volume() -> Result<(IAudioEndpointVolume, IAudioEndpointVolumeCal
     Ok((endpoint, callback))
 }
 
+const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// Today as "18 Dec" and as "Fri 18 Dec".
+pub fn date_text() -> (String, String) {
+    let t = unsafe { GetLocalTime() };
+    let short = format!("{} {}", t.wDay, MONTHS[(t.wMonth as usize + 11) % 12]);
+    let long = format!("{} {short}", DAYS[(t.wDayOfWeek as usize) % 7]);
+    (short, long)
+}
+
+/// The hour to show (1-12 unless `h24`) and the minute.
+pub fn hour_minute(h24: bool) -> (u16, u16) {
+    let t = unsafe { GetLocalTime() };
+    let h = if h24 { t.wHour } else if t.wHour % 12 == 0 { 12 } else { t.wHour % 12 };
+    (h, t.wMinute)
+}
+
+/// Milliseconds left until the next minute starts.
+pub fn ms_to_next_minute() -> u32 {
+    let t = unsafe { GetLocalTime() };
+    (60 - t.wSecond as u32) * 1000 - t.wMilliseconds as u32 + 30
+}
+
 /// "Thu 12 Nov  21:26" and the milliseconds left until the next minute.
 pub fn clock_text(h24: bool) -> (String, u32) {
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let t = unsafe { GetLocalTime() };
-    let day = DAYS[(t.wDayOfWeek as usize) % 7];
-    let month = MONTHS[(t.wMonth as usize + 11) % 12];
-    let time = if h24 {
-        format!("{:02}:{:02}", t.wHour, t.wMinute)
-    } else {
-        let h = if t.wHour % 12 == 0 { 12 } else { t.wHour % 12 };
-        format!("{}:{:02} {}", h, t.wMinute, if t.wHour < 12 { "AM" } else { "PM" })
-    };
-    let left = (60 - t.wSecond as u32) * 1000 - t.wMilliseconds as u32 + 30;
-    (format!("{day} {} {month}  {time}", t.wDay), left)
+    let (h, m) = hour_minute(h24);
+    let time = if h24 { format!("{h:02}:{m:02}") } else { format!("{h}:{m:02} {}", if t.wHour < 12 { "AM" } else { "PM" }) };
+    (format!("{}  {time}", date_text().1), ms_to_next_minute())
 }
 
 /// Press a key combination (all keys down in order, then up in reverse).

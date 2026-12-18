@@ -34,7 +34,7 @@ pub struct Weather {
 
 impl Sky {
     /// From a WMO weather code.
-    pub fn from_code(code: u32) -> Sky {
+    fn from_code(code: u32) -> Sky {
         match code {
             0 => Sky::Clear,
             1 | 2 => Sky::Partly,
@@ -107,7 +107,7 @@ fn fetch(lat: f64, lon: f64) -> Option<Weather> {
 }
 
 /// Read `"current":{…"temperature_2m":31.2,"weather_code":2,"is_day":1…}`.
-pub fn parse(json: &str) -> Option<Weather> {
+fn parse(json: &str) -> Option<Weather> {
     // "current_units" comes first and has the same keys; skip to the values.
     let cur = &json[json.find("\"current\":")?..];
     let num = |key: &str| -> Option<f32> {

@@ -65,17 +65,9 @@ const TIMER_TOUCH: usize = 10;
 /// Shortly after a change: are the window buttons still above their windows?
 const TIMER_RESTACK: usize = 11;
 
-/// Milliseconds since the last keyboard or mouse input.
-fn user_idle_ms() -> u32 {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    unsafe {
-        if !GetLastInputInfo(&mut li).as_bool() {
-            return u32::MAX;
-        }
-        windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(li.dwTime)
-    }
-}
+use crate::util::user_idle_ms;
+/// A window was moved or resized: it may now cover the Dock's place.
+const WM_APP_MOVED: u32 = WM_APP + 17;
 const HOTKEY_QUIT: i32 = 1;
 const HOTKEY_SPOTLIGHT: i32 = 2;
 const CLASS: PCWSTR = w!("WinMacDockWindow");
@@ -400,6 +392,11 @@ static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 unsafe extern "system" fn win_event(_hook: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, _id_child: i32, _thread: u32, _time: u32) {
     if id_object == 0 {
+        if event == EVENT_SYSTEM_MOVESIZEEND {
+            // Only the Dock's intelligent hiding cares; skip the full refresh.
+            let _ = PostMessageW(Some(main_hwnd()), WM_APP_MOVED, WPARAM(0), LPARAM(0));
+            return;
+        }
         if event == EVENT_SYSTEM_MINIMIZESTART {
             let _ = PostMessageW(Some(main_hwnd()), WM_APP_MINSTART, WPARAM(hwnd.0 as usize), LPARAM(0));
         }
@@ -828,14 +825,17 @@ impl App {
                 }
             }
             WM_TIMER if wp.0 == TIMER_CLOCK => {
-                if let Some(bar) = &mut self.menubar {
-                    let next = bar.tick_clock(&self.cx);
-                    unsafe {
-                        SetTimer(Some(self.cx.main), TIMER_CLOCK, next, None);
-                    }
+                // The Dock's clock tile ticks with or without the menu bar.
+                let next = match &mut self.menubar {
+                    Some(bar) => bar.tick_clock(&self.cx),
+                    None => crate::win::status::ms_to_next_minute(),
+                };
+                unsafe {
+                    SetTimer(Some(self.cx.main), TIMER_CLOCK, next, None);
                 }
                 self.dock.tick_clock(&self.cx);
             }
+            WM_APP_MOVED => self.dock.check_covered(&self.cx),
             crate::win::weather::WM_APP_WEATHER => self.dock.weather_changed(),
             crate::win::sysinfo::WM_APP_PRIVACY => {
                 if let Some(bar) = &mut self.menubar {

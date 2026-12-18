@@ -10,7 +10,12 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitiali
 use windows::Win32::UI::Shell::*;
 
 /// Picture types Windows can show as a wallpaper.
-pub const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "jfif", "heic", "webp"];
+const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "jfif", "heic", "webp"];
+
+/// The same types as a file-dialog filter: "*.jpg;*.jpeg;…".
+pub fn filter() -> String {
+    EXTENSIONS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";")
+}
 
 fn is_picture(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
@@ -56,60 +61,4 @@ pub fn next() {
         }
         CoUninitialize();
     });
-}
-
-#[cfg(test)]
-mod live {
-    use super::*;
-    use windows::core::PCWSTR;
-
-    unsafe fn current(dw: &IDesktopWallpaper) -> String {
-        let id = dw.GetMonitorDevicePathAt(0).unwrap();
-        let p = dw.GetWallpaper(PCWSTR(id.0)).unwrap();
-        p.to_string().unwrap()
-    }
-
-    /// Run by hand: PHOTO_DIR=<folder> RESTORE=<picture> cargo test photo_live -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn photo_live() {
-        let dir = std::env::var("PHOTO_DIR").unwrap();
-        let restore = std::env::var("RESTORE").unwrap();
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let dw: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).unwrap();
-            println!("status before: {:?}", dw.GetStatus().unwrap());
-            println!("count: {}", count(&dir));
-            apply(dir.clone(), 5, false);
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            println!("status: {:?}  now: {}", dw.GetStatus().unwrap(), current(&dw).rsplit('\\').next().unwrap_or(""));
-            let (mut opts, mut tick) = (DESKTOP_SLIDESHOW_OPTIONS(0), 0u32);
-            let _ = dw.GetSlideshowOptions(&mut opts, &mut tick);
-            println!("options: {opts:?} every {tick} ms");
-            next();
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            println!("after next: {}", current(&dw).rsplit('\\').next().unwrap_or(""));
-            apply(restore, 0, false);
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            println!("status after restore: {:?}", dw.GetStatus().unwrap());
-        }
-    }
-
-    /// Put a folder slideshow back: RESTORE=<folder> MINUTES=<n> SHUFFLE=1
-    #[test]
-    #[ignore]
-    fn restore_slideshow() {
-        let dir = std::env::var("RESTORE").unwrap();
-        let minutes: u32 = std::env::var("MINUTES").unwrap().parse().unwrap();
-        let shuffle = std::env::var("SHUFFLE").unwrap() == "1";
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            apply(dir, minutes, shuffle);
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            let dw: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).unwrap();
-            let (mut opts, mut tick) = (DESKTOP_SLIDESHOW_OPTIONS(0), 0u32);
-            let _ = dw.GetSlideshowOptions(&mut opts, &mut tick);
-            println!("status: {:?} options: {opts:?} every {tick} ms now: {}", dw.GetStatus().unwrap(), current(&dw).rsplit('\\').next().unwrap_or(""));
-        }
-    }
 }

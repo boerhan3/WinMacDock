@@ -386,11 +386,20 @@ thread_local! {
 
 /// Keep a small copy of a window's picture, taken as it was minimized.
 fn keep_thumb(cx: &Ctx, hwnd: HWND, px: &[u8], w: i32, h: i32) {
-    let (mut px, mut w, mut h) = (px.to_vec(), w, h);
-    while w > 360 && h > 2 {
-        (px, w, h) = half(&px, w, h);
+    if !cx.cfg.dock.minimized {
+        return;
     }
-    if let Some(bmp) = cx.gfx.create_bitmap(w as u32, h as u32, &px) {
+    // Halve until small; the first pass reads the picture where it is.
+    let mut small: Option<(Vec<u8>, i32, i32)> = None;
+    loop {
+        let (p, cw, ch) = small.as_ref().map_or((px, w, h), |(p, cw, ch)| (p.as_slice(), *cw, *ch));
+        if cw <= 360 || ch <= 2 {
+            break;
+        }
+        small = Some(half(p, cw, ch));
+    }
+    let (px, w, h) = small.as_ref().map_or((px, w, h), |(p, cw, ch)| (p.as_slice(), *cw, *ch));
+    if let Some(bmp) = cx.gfx.create_bitmap(w as u32, h as u32, px) {
         THUMBS.with(|t| t.borrow_mut().insert(hwnd.0 as isize, bmp));
     }
 }

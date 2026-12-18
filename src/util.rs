@@ -74,13 +74,31 @@ pub fn log(msg: &str) {
 
 /// Open a file, folder, URL or `shell:` item with the default handler.
 pub fn shell_open(target: &str) {
+    shell_open_args(target, "");
+}
+
+/// Milliseconds since the last keyboard or mouse input.
+pub fn user_idle_ms() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        if !GetLastInputInfo(&mut li).as_bool() {
+            return u32::MAX;
+        }
+        windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(li.dwTime)
+    }
+}
+
+/// Start `target` with command-line `args` (empty for none).
+pub fn shell_open_args(target: &str, args: &str) {
     let t = wide(target);
+    let a = wide(args);
     let verb = wide("open");
     unsafe {
         // The app we start (or an already-running instance it hands over to)
         // may bring its window to the front even if we lose focus meanwhile.
         let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
-        let r = ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(t.as_ptr()), None, None, SW_SHOWNORMAL);
+        let r = ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(t.as_ptr()), PCWSTR(a.as_ptr()), None, SW_SHOWNORMAL);
         if r.0 as isize <= 32 {
             log(&format!("open failed ({}): {target}", r.0 as isize));
         }

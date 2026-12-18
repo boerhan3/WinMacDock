@@ -7,7 +7,6 @@ use std::time::Instant;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 use crate::app::Ctx;
 use crate::util::{rect, rgba};
@@ -43,10 +42,10 @@ enum Pose {
 }
 
 pub struct Fun {
-    pub mascot: bool,
-    pub bars: bool,
+    mascot: bool,
+    bars: bool,
     meter: Option<IAudioMeterInformation>,
-    meter_at: Instant,
+    meter_at: Option<Instant>,
     level: [f32; BARS],
     /// Sound was heard this recently.
     heard: Option<Instant>,
@@ -59,6 +58,8 @@ pub struct Fun {
     up: bool,
     eyes_shut: bool,
     next_walk: u32,
+    /// Nothing is moving: `tick` can run less often.
+    quiet: bool,
 }
 
 impl Fun {
@@ -67,7 +68,7 @@ impl Fun {
             mascot: cx.cfg.dock.mascot,
             bars: cx.cfg.dock.music_bars,
             meter: None,
-            meter_at: Instant::now(),
+            meter_at: None,
             level: [0.0; BARS],
             heard: None,
             ticks: 0,
@@ -78,11 +79,17 @@ impl Fun {
             up: false,
             eyes_shut: false,
             next_walk: 120,
+            quiet: false,
         }
     }
 
     pub fn enabled(&self) -> bool {
         self.mascot || self.bars
+    }
+
+    /// How long to wait before the next `tick`, in milliseconds.
+    pub fn interval(&self) -> u32 {
+        if self.quiet { TICK_MS * 3 } else { TICK_MS }
     }
 
     fn random(&mut self) -> f32 {
@@ -93,8 +100,9 @@ impl Fun {
     /// The loudest sample the default speakers played just now, 0..1.
     fn peak(&mut self) -> f32 {
         // The default device can change (headphones plugged in): look again now and then.
-        if self.meter.is_none() || self.meter_at.elapsed().as_secs() >= 10 {
-            self.meter_at = Instant::now();
+        // (A PC without speakers is asked again at the same pace, not every tick.)
+        if self.meter_at.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.meter_at = Some(Instant::now());
             self.meter = unsafe {
                 CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .and_then(|e| e.GetDefaultAudioEndpoint(eRender, eMultimedia))
@@ -107,7 +115,8 @@ impl Fun {
 
     /// Advance one step; true if something on screen changed.
     pub fn tick(&mut self) -> bool {
-        self.ticks = self.ticks.wrapping_add(1);
+        // A slow tick counts for the fast ones it stands in for.
+        self.ticks = self.ticks.wrapping_add(if self.quiet { 3 } else { 1 });
         let mut changed = false;
         let peak = self.peak();
         if peak > 0.004 {
@@ -133,7 +142,7 @@ impl Fun {
             let before = (self.pose, self.at, self.up, self.eyes_shut);
             let pose = if playing {
                 Pose::Dance
-            } else if idle_secs() >= 120 {
+            } else if crate::util::user_idle_ms() / 1000 >= 120 {
                 Pose::Sleep
             } else if (self.goal - self.at).abs() > 0.004 {
                 Pose::Walk
@@ -144,7 +153,7 @@ impl Fun {
             match pose {
                 Pose::Dance => {
                     if self.ticks % 3 == 0 {
-                        self.up = !self.up;
+                        self.up = !self.up; // only runs at the fast pace
                     }
                     self.eyes_shut = false;
                 }
@@ -163,7 +172,7 @@ impl Fun {
                 Pose::Sit => {
                     self.up = false;
                     // A blink every few seconds, and a stroll now and then.
-                    self.eyes_shut = self.ticks % 43 < 2;
+                    self.eyes_shut = self.ticks % 43 < 3;
                     if self.ticks >= self.next_walk {
                         self.goal = self.random();
                         self.next_walk = self.ticks + 180 + (self.random() * 360.0) as u32;
@@ -172,11 +181,14 @@ impl Fun {
             }
             changed |= before != (self.pose, self.at, self.up, self.eyes_shut);
         }
+        let still = !self.mascot || matches!(self.pose, Pose::Sit | Pose::Sleep);
+        self.quiet = !playing && still && self.level.iter().all(|&l| l == 0.0);
         changed
     }
 
     /// Draw on top of the Dock panel (`px`, `py` its top-left, `pw` its width).
-    pub fn draw(&self, cx: &mut Ctx, px: f32, py: f32, pw: f32, a: f32) {
+    pub fn draw(&self, cx: &mut Ctx, px: f32, py: f32, pw: f32) {
+        let a = 1.0;
         let s = cx.s;
         if self.bars && self.level.iter().any(|&l| l > 0.0) {
             let (bw, gap, max_h) = (3.0 * s, 2.0 * s, 16.0 * s);
@@ -215,16 +227,5 @@ impl Fun {
                 cx.gfx.text("z", 9.0 * s, 700, rect(x + w, y - 6.0 * s - lift, 12.0 * s, 12.0 * s), -1, c);
             }
         }
-    }
-}
-
-/// Seconds since the user last touched the mouse or keyboard.
-fn idle_secs() -> u32 {
-    unsafe {
-        let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-        if !GetLastInputInfo(&mut li).as_bool() {
-            return 0;
-        }
-        windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(li.dwTime) / 1000
     }
 }

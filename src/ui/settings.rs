@@ -797,13 +797,28 @@ fn photos(ui: &mut Ui, f: &mut Form) {
     let s = ui.s();
     f.caption(ui, "Photo wallpaper");
     let path = ui.cx.cfg.wallpaper.photo.clone();
-    let folder = std::path::Path::new(&path).is_dir();
+    // Looking at the disk on every frame would stall the page for a big or
+    // slow folder: remember the answer for a moment.
+    thread_local! {
+        static SEEN: std::cell::RefCell<Option<(String, Option<usize>, std::time::Instant)>> = const { std::cell::RefCell::new(None) };
+    }
+    let count = SEEN.with(|c| {
+        let mut c = c.borrow_mut();
+        if !c.as_ref().is_some_and(|(p, _, at)| *p == path && at.elapsed().as_secs() < 2) {
+            let n = std::path::Path::new(&path).is_dir().then(|| crate::win::photo::count(&path));
+            *c = Some((path.clone(), n, std::time::Instant::now()));
+        }
+        c.as_ref().and_then(|x| x.1)
+    });
+    let folder = count.is_some();
     let g = f.group(ui, if folder { 3 } else { 1 }, 52.0);
     let name = path.rsplit('\\').next().unwrap_or(&path);
-    let shown = match () {
-        _ if path.is_empty() => "No photo chosen".to_string(),
-        _ if folder => format!("{name} · {} photos", crate::win::photo::count(&path)),
-        _ => name.to_string(),
+    let shown = if path.is_empty() {
+        "No photo chosen".to_string()
+    } else if let Some(n) = count {
+        format!("{name} · {n} photos")
+    } else {
+        name.to_string()
     };
     ui.label(&shown, 13.0, 400, rect(g.left + 14.0 * s, g.top, g.right - g.left - 270.0 * s, 52.0 * s), -1);
     if ui.button(rect(g.right - 254.0 * s, g.top + 12.0 * s, 120.0 * s, 28.0 * s), "Choose Folder…", false) {
@@ -843,9 +858,10 @@ fn pick_file(main: HWND, purpose: u32) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let result = (|| -> windows::core::Result<String> {
             let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            let pictures = windows::core::HSTRING::from(crate::win::photo::filter());
             let (title, filters): (PCWSTR, Vec<(PCWSTR, PCWSTR)>) = match purpose {
                 PICK_APP => (w!("Choose an app to keep in the Dock"), vec![(w!("Apps and shortcuts"), w!("*.exe;*.lnk"))]),
-                PICK_PHOTO => (w!("Choose a photo for the wallpaper"), vec![(w!("Pictures"), w!("*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.jfif;*.heic;*.webp"))]),
+                PICK_PHOTO => (w!("Choose a photo for the wallpaper"), vec![(w!("Pictures"), PCWSTR(pictures.as_ptr()))]),
                 PICK_FOLDER => (w!("Choose a folder of photos for the wallpaper"), vec![]),
                 _ => (w!("Choose a video for the wallpaper"), vec![(w!("Videos"), w!("*.mp4;*.mov;*.m4v;*.wmv;*.mkv"))]),
             };

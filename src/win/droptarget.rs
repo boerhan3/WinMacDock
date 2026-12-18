@@ -10,7 +10,7 @@ use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_APP};
 
-/// wParam: DND_OVER (lParam = screen point) / DND_LEAVE / DND_DROP (lParam =
+/// wParam: DND_OVER (lParam = screen x) / DND_LEAVE / DND_DROP (lParam =
 /// `*mut Dropped`, owned by the receiver). The result is a DROPEFFECT.
 pub const WM_APP_DND: u32 = WM_APP + 15;
 pub const DND_OVER: usize = 0;
@@ -53,15 +53,6 @@ fn files(data: &IDataObject) -> Vec<String> {
     out
 }
 
-fn pack(pt: &POINTL) -> LPARAM {
-    LPARAM(((pt.y as u32 as u64) << 32 | pt.x as u32 as u64) as isize)
-}
-
-pub fn unpack(lp: LPARAM) -> (i32, i32) {
-    let v = lp.0 as u64;
-    (v as u32 as i32, (v >> 32) as u32 as i32)
-}
-
 impl Target {
     fn ask(&self, what: usize, lp: LPARAM) -> DROPEFFECT {
         unsafe { DROPEFFECT(SendMessageW(self.hwnd, WM_APP_DND, Some(WPARAM(what)), Some(lp)).0 as u32) }
@@ -71,12 +62,12 @@ impl Target {
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let ok = data.as_ref().is_some_and(has_files);
-        unsafe { *effect = if ok { self.ask(DND_OVER, pack(pt)) } else { DROPEFFECT_NONE } };
+        unsafe { *effect = if ok { self.ask(DND_OVER, LPARAM(pt.x as isize)) } else { DROPEFFECT_NONE } };
         Ok(())
     }
 
     fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        unsafe { *effect = self.ask(DND_OVER, pack(pt)) };
+        unsafe { *effect = self.ask(DND_OVER, LPARAM(pt.x as isize)) };
         Ok(())
     }
 

@@ -76,7 +76,7 @@ fn worker(rx: Receiver<(u32, String)>, main: isize) {
     }
 }
 
-/// Percent-encode for a search-ms: or https: URL.
+/// Percent-encode a query for an https: URL.
 pub fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -170,7 +170,7 @@ impl Index {
                 .CreateAccessor(DBACCESSOR_ROWDATA.0 as u32, 1, &binding, std::mem::size_of::<Row>(), &mut handle, None)
                 .ok()?;
             let mut row: Box<Row> = Box::new(std::mem::zeroed());
-            'fetch: loop {
+            loop {
                 // windows-rs passes the slice's length as the row count and its
                 // first element as the array the handles go into.
                 let mut handles = [0usize; 8];
@@ -187,7 +187,7 @@ impl Index {
                 }
                 let _ = rowset.ReleaseRows(got, handles.as_ptr(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
                 if out.len() >= max {
-                    break 'fetch;
+                    break;
                 }
             }
             let _ = accessor.ReleaseAccessor(handle, None);
@@ -199,10 +199,7 @@ impl Index {
 /// Files and folders in the user's profile whose names match, as `FileHit`s;
 /// names that start with the query come first.
 fn find_files(index: &mut Option<Index>, query: &str, max: usize) -> Vec<FileHit> {
-    let profile = std::env::var("USERPROFILE").unwrap_or_default();
-    if profile.is_empty() {
-        return Vec::new();
-    }
+    let Ok(profile) = std::env::var("USERPROFILE") else { return Vec::new() };
     if index.is_none() {
         *index = Index::open();
     }
@@ -500,26 +497,5 @@ mod tests {
         let i = settings("wallpaper", 3);
         assert_eq!(SETTINGS[i[0]].0, "Background");
         assert!(settings("x", 3).is_empty());
-    }
-}
-
-#[cfg(test)]
-mod live {
-    /// Run by hand: cargo test files_live -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn files_live() {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-        }
-        let mut index = None;
-        for q in ["readme", "github", "invoice", "pph", "read me"] {
-            let t = std::time::Instant::now();
-            let hits = super::find_files(&mut index, q, 8);
-            println!("{q}: {} hits in {:?}", hits.len(), t.elapsed());
-            for h in hits.iter().take(3) {
-                println!("   {} {}", if h.folder { "D" } else { "F" }, h.path);
-            }
-        }
     }
 }

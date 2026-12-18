@@ -128,6 +128,8 @@ pub struct Dock {
     weather_at: Option<Instant>,
     /// The cat and the music bars on top of the panel.
     fun: crate::ui::dockfun::Fun,
+    /// The interval FUN_TIMER runs at now.
+    fun_ms: u32,
 }
 
 const FUN_TIMER: usize = 21;
@@ -202,6 +204,7 @@ impl Dock {
             press: None,
             weather_at: None,
             fun: crate::ui::dockfun::Fun::new(cx),
+            fun_ms: crate::ui::dockfun::TICK_MS,
         };
         if dock.fun.enabled() {
             unsafe {
@@ -395,11 +398,9 @@ impl Dock {
     pub fn shutdown(&mut self) {
         appbar::unregister(self.glass.hwnd);
         droptarget::unregister(self.glass.hwnd);
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), FUN_TIMER);
-        }
         droptarget::unregister(self.hwnd);
         unsafe {
+            let _ = KillTimer(Some(self.hwnd), FUN_TIMER);
             if let Some((h, _)) = self.handle.take() {
                 let _ = DestroyWindow(h);
             }
@@ -774,7 +775,7 @@ impl Dock {
         x >= px - edge && x <= px + pw + edge && y >= py - m.extra * self.mag.v.clamp(0.0, 1.0) - edge
     }
 
-    pub fn on_msg(&mut self, cx: &mut Ctx, menu: &mut Menu, hwnd: HWND, msg: u32, _wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    pub fn on_msg(&mut self, cx: &mut Ctx, menu: &mut Menu, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         if let Some(&(_, mon)) = self.edges.iter().find(|e| e.0 == hwnd) {
             // Pointer pushed against the bottom of another display: come over.
             if msg == WM_MOUSEMOVE && self.drag.is_none() && !menu.visible {
@@ -888,14 +889,23 @@ impl Dock {
                 self.context_menu(cx, menu);
                 Some(LRESULT(0))
             }
-            WM_TIMER if _wp.0 == FUN_TIMER => {
-                // Nothing to animate while the Dock is out of sight.
-                if self.shown && self.hide.v < 0.98 && self.fun.tick() {
+            WM_TIMER if wp.0 == FUN_TIMER => {
+                // Nothing to animate while the Dock is out of sight; look less
+                // often then, and while the cat sits still in silence.
+                let visible = self.shown && self.hide.v < 0.98;
+                if visible && self.fun.tick() {
                     self.dirty = true;
+                }
+                let want = if visible { self.fun.interval() } else { 1000 };
+                if want != self.fun_ms {
+                    self.fun_ms = want;
+                    unsafe {
+                        SetTimer(Some(self.hwnd), FUN_TIMER, want, None);
+                    }
                 }
                 Some(LRESULT(0))
             }
-            WM_APP_DND => Some(LRESULT(self.drag_files(cx, _wp.0, lp) as isize)),
+            WM_APP_DND => Some(LRESULT(self.drag_files(cx, wp.0, lp) as isize)),
             _ => None,
         }
     }
@@ -906,7 +916,7 @@ impl Dock {
         match it.kind {
             Kind::Launchpad => cx.cmds.push(Cmd::Launchpad),
             Kind::Downloads => self.downloads_menu(cx, menu),
-            Kind::Clock => shell_open("https://www.msn.com/weather/forecast"),
+            Kind::Clock => cx.cmds.push(Cmd::Launch("https://www.msn.com/weather/forecast".into())),
             Kind::MinWin => cx.cmds.push(Cmd::Activate(HWND(it.win as *mut _))),
             Kind::Trash => shell_open("shell:RecycleBinFolder"),
             Kind::Sep => {}
@@ -1047,12 +1057,8 @@ impl Dock {
 
     fn context_menu(&mut self, cx: &mut Ctx, menu: &mut Menu) {
         let mut items = Vec::new();
-        let mut x = self.cursor;
         if let Some(i) = self.hover_idx {
             let it = &self.items[i];
-            if let Some(&(left, w, _)) = self.lay.slots.get(i) {
-                x = left + w / 2.0;
-            }
             if it.kind == Kind::App {
                 // Jump list: recent files this app opens.
                 let exe = it.key.exe.clone().or_else(|| icons::link_target(&it.launch)).unwrap_or_else(|| it.launch.clone());
@@ -1092,8 +1098,8 @@ impl Dock {
             items.push(MenuItem::sep());
             items.push(MenuItem::new("Quit WinMacDock", Cmd::QuitSelf));
         }
-        let y = self.win_y + (self.lay.panel.1 - 10.0 * cx.s) as i32;
-        menu.show(cx, items, self.win_x + x as i32, y, Anchor::Above, MENU_TAG_DOCK);
+        let (x, y) = self.menu_anchor(cx);
+        menu.show(cx, items, x, y, Anchor::Above, MENU_TAG_DOCK);
     }
 
     /// Once a minute: the clock tile changes, and the weather is asked for
@@ -1127,9 +1133,14 @@ impl Dock {
         }
         items.push(MenuItem::sep());
         items.push(MenuItem::new("Open in File Explorer", Cmd::Launch(dir)));
+        let (x, y) = self.menu_anchor(cx);
+        menu.show(cx, items, x, y, Anchor::Above, MENU_TAG_DOCK);
+    }
+
+    /// Where a menu opens: above the hovered item (or the pointer), in screen pixels.
+    fn menu_anchor(&self, cx: &Ctx) -> (i32, i32) {
         let x = self.hover_idx.and_then(|i| self.lay.slots.get(i)).map_or(self.cursor, |&(l, w, _)| l + w / 2.0);
-        let y = self.win_y + (self.lay.panel.1 - 10.0 * cx.s) as i32;
-        menu.show(cx, items, self.win_x + x as i32, y, Anchor::Above, MENU_TAG_DOCK);
+        (self.win_x + x as i32, self.win_y + (self.lay.panel.1 - 10.0 * cx.s) as i32)
     }
 
     /// Item under window x, if any.
@@ -1143,8 +1154,7 @@ impl Dock {
         use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE};
         match what {
             DND_OVER => {
-                let (sx, _) = droptarget::unpack(lp);
-                let x = (sx - self.win_x) as f32;
+                let x = (lp.0 as i32 - self.win_x) as f32;
                 self.enter(x);
                 match self.item_at(cx, x).map(|i| self.items[i].kind) {
                     Some(Kind::App) => DROPEFFECT_COPY.0,
@@ -1262,7 +1272,7 @@ impl Dock {
         cx.gfx.stroke_rrect(rect(px.round() + 0.5, py.round() + 0.5, pw.round() - 1.0, ph.round() - 1.0), 20.0 * s, 1.0, edge);
 
         if self.fun.enabled() {
-            self.fun.draw(cx, px, py, pw, 1.0);
+            self.fun.draw(cx, px, py, pw);
         }
 
         let bottom = py + ph - m.pad_bottom;
@@ -1407,17 +1417,9 @@ impl Item {
     }
 }
 
-/// Our own Launchpad glyph: a rounded tile with a 3×3 grid of colored dots.
-fn local_time() -> windows::Win32::Foundation::SYSTEMTIME {
-    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
-}
-
 /// "Fri 18 Dec · Partly cloudy", the clock tile's label.
 fn clock_label() -> String {
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let t = local_time();
-    let date = format!("{} {} {}", DAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize + 11) % 12]);
+    let date = crate::win::status::date_text().1;
     match crate::win::weather::current() {
         Some(w) => format!("{date} · {}", w.sky.name(w.day)),
         None => date,
@@ -1433,10 +1435,9 @@ fn draw_clock(cx: &mut Ctx, x: f32, y: f32, size: f32, a: f32) {
     let (top, bottom) = if night { (rgba(0.10, 0.12, 0.30, a), rgba(0.22, 0.20, 0.42, a)) } else { (rgba(0.16, 0.48, 0.92, a), rgba(0.40, 0.72, 0.98, a)) };
     cx.gfx.gradient_rrect(tile, size * 0.22, &[top, top, bottom, bottom]);
     cx.gfx.stroke_rrect(tile, size * 0.22, 1.0, rgba(1.0, 1.0, 1.0, 0.18 * a));
-    let t = local_time();
-    let hour = if cx.cfg.menubar.clock_24h { t.wHour } else { (t.wHour + 11) % 12 + 1 };
+    let (hour, minute) = crate::win::status::hour_minute(cx.cfg.menubar.clock_24h);
     let white = rgba(1.0, 1.0, 1.0, a);
-    cx.gfx.text(&format!("{hour}:{:02}", t.wMinute), size * 0.27, 600, rect(x, y + size * 0.13, size, size * 0.34), 0, white);
+    cx.gfx.text(&format!("{hour}:{minute:02}"), size * 0.27, 600, rect(x, y + size * 0.13, size, size * 0.34), 0, white);
     let row = rect(x, y + size * 0.50, size, size * 0.34);
     match weather {
         Some(w) => {
@@ -1445,8 +1446,7 @@ fn draw_clock(cx: &mut Ctx, x: f32, y: f32, size: f32, a: f32) {
             cx.gfx.text(&format!("{}°", deg.round() as i32), size * 0.21, 500, rect(x + size * 0.46, row.top, size * 0.44, size * 0.34), 0, white);
         }
         None => {
-            const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            cx.gfx.text(&format!("{} {}", t.wDay, MONTHS[(t.wMonth as usize + 11) % 12]), size * 0.19, 500, row, 0, rgba(1.0, 1.0, 1.0, 0.85 * a));
+            cx.gfx.text(&crate::win::status::date_text().0, size * 0.19, 500, row, 0, rgba(1.0, 1.0, 1.0, 0.85 * a));
         }
     }
 }
@@ -1509,6 +1509,7 @@ fn draw_sky(cx: &Ctx, sky: crate::win::weather::Sky, day: bool, cx0: f32, cy0: f
     }
 }
 
+/// Our own Launchpad glyph: a rounded tile with a 3×3 grid of colored dots.
 fn draw_launchpad(cx: &Ctx, x: f32, y: f32, size: f32, a: f32) {
     let inset = size * 0.06;
     let tile = rect(x + inset, y + inset, size - inset * 2.0, size - inset * 2.0);
@@ -1543,8 +1544,6 @@ impl Drop for Dock {
 /// Open `files` in the app started by `launch` (an .exe or a shortcut). Store
 /// apps can't take files this way, so each file opens in its own default app.
 fn open_with(launch: &str, files: &[String]) {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteW;
     if launch.to_lowercase().starts_with("shell:appsfolder") {
         for f in files {
             shell_open(f);
@@ -1552,10 +1551,7 @@ fn open_with(launch: &str, files: &[String]) {
         return;
     }
     let args = files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ");
-    unsafe {
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-        ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(launch), &HSTRING::from(args), None, SW_SHOWNORMAL);
-    }
+    crate::util::shell_open_args(launch, &args);
 }
 
 /// Move files to the Recycle Bin (undoable, like the Trash on a Mac).
