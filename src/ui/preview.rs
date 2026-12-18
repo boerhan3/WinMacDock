@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::app::{self, Cmd, Ctx};
 use crate::render::anim::Spring;
 use crate::render::gfx::Surface;
+use crate::ui::dock::Side;
 use crate::ui::widgets::{Input, Ui};
 use crate::util::{rect, rgba};
 use crate::win::glass::Glass;
@@ -30,6 +31,9 @@ struct Thumb {
     dest: D2D_RECT_F,
 }
 
+/// Screen point of the Dock the panel hangs from, and the Dock's edge.
+type Anchor = (i32, i32, Side);
+
 pub struct Preview {
     glass: Glass,
     pub hwnd: HWND,
@@ -41,9 +45,9 @@ pub struct Preview {
     pub visible: bool,
     closing: bool,
     dirty: bool,
-    /// Panel size and the icon it hangs above (screen x centre, y of the Dock top).
+    /// Panel size and the point of the Dock it hangs from (see `Dock::preview_target`).
     size: (f32, f32),
-    anchor: (i32, i32),
+    anchor: Anchor,
     placed: (i32, i32, i32, i32),
     pending: Option<(AppKey, Instant)>,
     leave_at: Option<Instant>,
@@ -69,7 +73,7 @@ impl Preview {
             closing: false,
             dirty: false,
             size: (0.0, 0.0),
-            anchor: (0, 0),
+            anchor: (0, 0, Side::Bottom),
             placed: (0, 0, 0, 0),
             pending: None,
             leave_at: None,
@@ -83,7 +87,7 @@ impl Preview {
 
     /// Called every frame with the running app under the pointer in the Dock
     /// (and where its icon is). Opens, switches and closes the panel.
-    pub fn track(&mut self, cx: &mut Ctx, hovered: Option<(AppKey, (i32, i32))>) {
+    pub fn track(&mut self, cx: &mut Ctx, hovered: Option<(AppKey, Anchor)>) {
         let now = Instant::now();
         let inside = self.visible && !self.closing && self.inp.inside;
         match hovered {
@@ -146,7 +150,7 @@ impl Preview {
         }
     }
 
-    fn show(&mut self, cx: &mut Ctx, key: AppKey, anchor: (i32, i32)) {
+    fn show(&mut self, cx: &mut Ctx, key: AppKey, anchor: Anchor) {
         let s = cx.s;
         let wins: Vec<HWND> = cx.tracker.windows_of(&key).map(|w| w.hwnd).collect();
         if wins.is_empty() {
@@ -162,7 +166,12 @@ impl Preview {
         let n = wins.len() as f32;
         let mut item_w = 220.0 * s;
         let mon = crate::win::monitors::at(anchor.0, anchor.1);
-        let max_w = (mon.right - mon.left) as f32 - 40.0 * s;
+        // Beside a Dock at a side, the row has the rest of the display.
+        let max_w = match anchor.2 {
+            Side::Bottom => (mon.right - mon.left) as f32 - 40.0 * s,
+            Side::Left => (mon.right - anchor.0) as f32 - 30.0 * s,
+            Side::Right => (anchor.0 - mon.left) as f32 - 30.0 * s,
+        };
         if n * item_w + (n - 1.0) * gap + 2.0 * pad > max_w {
             item_w = (max_w - 2.0 * pad - (n - 1.0) * gap) / n;
         }
@@ -260,8 +269,20 @@ impl Preview {
         // Rise into place while fading in.
         let mon = crate::win::monitors::at(self.anchor.0, self.anchor.1);
         let (ml, mr) = (mon.left as f32, mon.right as f32);
-        let x = (self.anchor.0 as f32 - w / 2.0).clamp(ml + 8.0, (mr - w - 8.0).max(ml + 8.0)).round() as i32;
-        let y = (self.anchor.1 as f32 - 12.0 * s - h + (1.0 - t) * 10.0 * s).round() as i32;
+        let (mt, mb) = (mon.top as f32, mon.bottom as f32);
+        let (ax, ay) = (self.anchor.0 as f32, self.anchor.1 as f32);
+        // Away from the Dock by a little, closing in as it fades in.
+        let off = 12.0 * s - (1.0 - t) * 10.0 * s;
+        let (x, y) = match self.anchor.2 {
+            Side::Bottom => (ax - w / 2.0, ay - off - h),
+            Side::Left => (ax + off, ay - h / 2.0),
+            Side::Right => (ax - off - w, ay - h / 2.0),
+        };
+        let (x, y) = if self.anchor.2 == Side::Bottom {
+            (x.clamp(ml + 8.0, (mr - w - 8.0).max(ml + 8.0)).round() as i32, y.round() as i32)
+        } else {
+            (x.round() as i32, y.clamp(mt + 8.0, (mb - h - 8.0).max(mt + 8.0)).round() as i32)
+        };
         let placed = (x, y, w.ceil() as i32, h.ceil() as i32);
         if placed != self.placed {
             self.placed = placed;

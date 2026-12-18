@@ -10,16 +10,26 @@ use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_APP};
 
-/// wParam: DND_OVER (lParam = screen x) / DND_LEAVE / DND_DROP (lParam =
+/// wParam: DND_OVER (lParam = screen point, see `unpack`) / DND_LEAVE / DND_DROP (lParam =
 /// `*mut Dropped`, owned by the receiver). The result is a DROPEFFECT.
 pub const WM_APP_DND: u32 = WM_APP + 15;
 pub const DND_OVER: usize = 0;
 pub const DND_LEAVE: usize = 1;
 pub const DND_DROP: usize = 2;
 
+/// A screen point in an LPARAM (both halves may be negative).
+fn pack(x: i32, y: i32) -> LPARAM {
+    LPARAM(((y as i64) << 32 | x as u32 as i64) as isize)
+}
+
+pub fn unpack(lp: LPARAM) -> (i32, i32) {
+    (lp.0 as i32, (lp.0 as i64 >> 32) as i32)
+}
+
 pub struct Dropped {
-    /// Screen x of the drop.
+    /// Where on the screen the drop is.
     pub x: i32,
+    pub y: i32,
     pub files: Vec<String>,
 }
 
@@ -62,12 +72,12 @@ impl Target {
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let ok = data.as_ref().is_some_and(has_files);
-        unsafe { *effect = if ok { self.ask(DND_OVER, LPARAM(pt.x as isize)) } else { DROPEFFECT_NONE } };
+        unsafe { *effect = if ok { self.ask(DND_OVER, pack(pt.x, pt.y)) } else { DROPEFFECT_NONE } };
         Ok(())
     }
 
     fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        unsafe { *effect = self.ask(DND_OVER, LPARAM(pt.x as isize)) };
+        unsafe { *effect = self.ask(DND_OVER, pack(pt.x, pt.y)) };
         Ok(())
     }
 
@@ -82,7 +92,7 @@ impl IDropTarget_Impl for Target_Impl {
             self.ask(DND_LEAVE, LPARAM(0));
             DROPEFFECT_NONE
         } else {
-            let b = Box::into_raw(Box::new(Dropped { x: pt.x, files }));
+            let b = Box::into_raw(Box::new(Dropped { x: pt.x, y: pt.y, files }));
             self.ask(DND_DROP, LPARAM(b as isize))
         };
         unsafe { *effect = result };

@@ -187,12 +187,16 @@ impl Fun {
     }
 
     /// Draw on top of the Dock panel (`px`, `py` its top-left, `pw` its width).
-    pub fn draw(&self, cx: &mut Ctx, px: f32, py: f32, pw: f32) {
+    /// Draw on top of a panel whose upper edge starts at (px, py) and is
+    /// `pw` long. `narrow`: that edge is only one icon long (a Dock at a side).
+    pub fn draw(&self, cx: &mut Ctx, px: f32, py: f32, pw: f32, narrow: bool) {
         let a = 1.0;
         let s = cx.s;
-        if self.bars && self.level.iter().any(|&l| l > 0.0) {
+        // A narrow edge has room for one of the two; the cat wins.
+        if self.bars && !(narrow && self.mascot) && self.level.iter().any(|&l| l > 0.0) {
             let (bw, gap, max_h) = (3.0 * s, 2.0 * s, 16.0 * s);
-            let right = px + pw - 18.0 * s;
+            let all = BARS as f32 * (bw + gap);
+            let right = if narrow { px + (pw + all) / 2.0 } else { px + pw - 18.0 * s };
             let c = if cx.dark { rgba(1.0, 1.0, 1.0, 0.9 * a) } else { rgba(0.1, 0.1, 0.12, 0.8 * a) };
             for (i, &l) in self.level.iter().enumerate() {
                 let h = (2.0 * s + l * max_h).round();
@@ -205,7 +209,7 @@ impl Fun {
             let unit = (cx.cfg.dock.icon_size * s * 0.045).round().max(1.0);
             let (w, h) = (CAT_W * unit, CAT_H * unit);
             let stretch = (pw * 0.4 - w).max(0.0);
-            let x = (px + 16.0 * s + self.at * stretch).round();
+            let x = if narrow { (px + (pw - w) / 2.0).round() } else { (px + 16.0 * s + self.at * stretch).round() };
             let y = (py - h + unit - if self.up { unit } else { 0.0 }).round();
             for (row, line) in CAT.iter().enumerate() {
                 for (col, ch) in line.bytes().enumerate() {

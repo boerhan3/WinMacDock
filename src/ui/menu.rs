@@ -43,6 +43,9 @@ pub enum Anchor {
     Above,
     /// Top-left corner at the point (context menus).
     At,
+    /// Beside the point, centered on y.
+    RightOf,
+    LeftOf,
 }
 
 pub struct Menu {
@@ -170,6 +173,8 @@ impl Menu {
         let (mut x, mut y) = match anchor {
             Anchor::Below | Anchor::At => (x, y),
             Anchor::Above => (x - w / 2, y - h),
+            Anchor::RightOf => (x, y - h / 2),
+            Anchor::LeftOf => (x - w, y - h / 2),
         };
         // Stay on the display the menu was opened on.
         (x, y) = crate::win::monitors::clamp_box(x, y, w, h, 4);

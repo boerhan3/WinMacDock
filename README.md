@@ -20,7 +20,7 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
 
 ## Features
 
-- **Dock**: pinned and running apps, magnification, launch bounce, running dots, name labels and auto-hide.
+- **Dock**: pinned and running apps, magnification, launch bounce, running dots, name labels and auto-hide. It sits at the bottom, or at the left or right side of the screen (Settings → Dock → Position on screen).
   - Clicking an app that is not in front brings all of its windows forward.
   - Clicking the app in front minimizes all of its windows (the front one with the genie effect).
   - Shift+click (or right-click → New Window) starts the app again, which opens a new window in most apps.
@@ -54,7 +54,7 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
   - a web search for what you typed, always last.
 - **Window buttons**: Windows' own minimize / maximize / close buttons are replaced in place by red, yellow and green buttons, also in apps that draw their own title bar (browsers, Electron apps). Office and apps such as Docker Desktop, which do not report their buttons to Windows, are handled too; other apps of that kind keep their own.
 - **Touchscreen**: while you use a finger or pen, extra controls appear (Settings → General → Touch controls: Automatic / Always / Off):
-  - A handle at the bottom edge: tap it to open an auto-hidden Dock. Tap an icon to open it, hold it for its menu, or slide along the Dock to magnify.
+  - A handle at the Dock's edge of the screen: tap it to open an auto-hidden Dock. Tap an icon to open it, hold it for its menu, or slide along the Dock to magnify.
   - Larger, spread-out window buttons.
   - Search and on-screen keyboard buttons in the menu bar.
   - Launchpad: flick to change page, hold then release for the menu, hold then move to rearrange, and tap the search field to open the keyboard.

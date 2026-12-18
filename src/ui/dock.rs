@@ -6,7 +6,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows::Win32::UI::Shell::ABE_BOTTOM;
+use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{self, Cmd, Ctx};
@@ -66,6 +66,63 @@ struct Drag {
     active: bool,
 }
 
+/// The screen edge the Dock sits on.
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum Side {
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Side {
+    fn of(cx: &Ctx) -> Self {
+        match cx.cfg.dock.position.to_lowercase().as_str() {
+            "left" => Side::Left,
+            "right" => Side::Right,
+            _ => Side::Bottom,
+        }
+    }
+}
+
+/// The Dock is laid out as if it lay along the bottom edge: "along" runs
+/// along the screen edge, "across" grows towards that edge. `Geo` turns
+/// those into window pixels for the edge the Dock is really on.
+#[derive(Clone, Copy)]
+struct Geo {
+    side: Side,
+    /// Window size across the edge.
+    thick: f32,
+}
+
+impl Geo {
+    /// A point.
+    fn pt(self, a: f32, c: f32) -> (f32, f32) {
+        match self.side {
+            Side::Bottom => (a, c),
+            Side::Left => (self.thick - c, a),
+            Side::Right => (c, a),
+        }
+    }
+
+    /// A box (along, across, length along, length across) as x, y, w, h.
+    fn rc(self, a: f32, c: f32, la: f32, lc: f32) -> (f32, f32, f32, f32) {
+        match self.side {
+            Side::Bottom => (a, c, la, lc),
+            Side::Left => (self.thick - c - lc, a, lc, la),
+            Side::Right => (c, a, lc, la),
+        }
+    }
+
+    /// Window pixels back to (along, across).
+    fn logical(self, x: f32, y: f32) -> (f32, f32) {
+        match self.side {
+            Side::Bottom => (x, y),
+            Side::Left => (y, self.thick - x),
+            Side::Right => (y, x),
+        }
+    }
+}
+
 struct Metrics {
     icon: f32,
     gap: f32,
@@ -101,25 +158,27 @@ pub struct Dock {
     lay: Lay,
     dirty: bool,
     /// The display the Dock is on; it moves to whichever display the
-    /// pointer pushes against the bottom of, like macOS.
+    /// pointer pushes against the Dock's edge of, like macOS.
     mon: RECT,
+    side: Side,
     win_x: i32,
     win_y: i32,
-    win_h: i32,
-    /// Invisible strips along the bottom of the other displays.
+    /// Window size across the screen edge (its height for a Dock at the bottom).
+    thick: i32,
+    /// Invisible strips along the Dock's edge of the other displays.
     edges: Vec<(HWND, RECT)>,
     shown: bool,
     autohide: bool,
     /// Intelligent hiding: hide only while a window is in the Dock's place.
     smart: bool,
     covered: bool,
-    /// 0 = fully shown, 1 = slid off the bottom edge.
+    /// 0 = fully shown, 1 = slid off the screen edge.
     hide: Spring,
     /// When to slide away after the pointer left.
     hide_at: Option<Instant>,
     held: bool,
     drag: Option<Drag>,
-    /// Touch mode: a small handle at the bottom edge opens a hidden Dock.
+    /// Touch mode: a small handle at the screen edge opens a hidden Dock.
     touch: bool,
     handle: Option<(HWND, Surface)>,
     /// Finger on the Dock: where and when it came down.
@@ -150,6 +209,15 @@ fn metrics(cx: &Ctx) -> Metrics {
     }
 }
 
+/// A window `thick` pixels deep along `side` of display `m`: x, y, w, h.
+fn place(side: Side, m: RECT, thick: i32) -> (i32, i32, i32, i32) {
+    match side {
+        Side::Bottom => (m.left, m.bottom - thick, m.right - m.left, thick),
+        Side::Left => (m.left, m.top, thick, m.bottom - m.top),
+        Side::Right => (m.right - thick, m.top, thick, m.bottom - m.top),
+    }
+}
+
 fn dock_tint(dark: bool) -> u32 {
     if dark { 0x60_22_22_24 } else { 0x60_F2_F2_F2 }
 }
@@ -157,10 +225,12 @@ fn dock_tint(dark: bool) -> u32 {
 impl Dock {
     pub fn new(cx: &mut Ctx) -> windows::core::Result<Self> {
         let m = metrics(cx);
-        let win_h = (m.margin + m.panel_h + m.extra + 44.0 * cx.s).ceil() as i32;
+        let side = Side::of(cx);
+        // Room for the name label: above a Dock at the bottom, beside one at a side.
+        let room = if side == Side::Bottom { 44.0 } else { 250.0 };
+        let thick = (m.margin + m.panel_h + m.extra + room * cx.s).ceil() as i32;
         let mon = crate::win::monitors::list()[0];
-        let mw = mon.right - mon.left;
-        let win_y = mon.bottom - win_h;
+        let (win_x, win_y, win_w, win_h) = place(side, mon, thick);
         let glass = Glass::new(dock_tint(cx.dark));
         let hwnd = app::create_window(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
@@ -168,16 +238,16 @@ impl Dock {
         );
         unsafe {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-            let _ = SetWindowPos(hwnd, None, mon.left, win_y, mw, win_h, SWP_NOACTIVATE | SWP_NOZORDER);
+            let _ = SetWindowPos(hwnd, None, win_x, win_y, win_w, win_h, SWP_NOACTIVATE | SWP_NOZORDER);
         }
-        let surf = Surface::new(&cx.gfx, hwnd, mw as u32, win_h as u32)?;
+        let surf = Surface::new(&cx.gfx, hwnd, win_w as u32, win_h as u32)?;
         let mut dock = Self {
             glass,
             hwnd,
             surf,
             items: Vec::new(),
             mag: Spring::new(0.0, 420.0, 36.0),
-            cursor: mw as f32 / 2.0,
+            cursor: if side == Side::Bottom { win_w } else { win_h } as f32 / 2.0,
             hover: false,
             tracking: false,
             hover_idx: None,
@@ -187,9 +257,10 @@ impl Dock {
             lay: Lay::default(),
             dirty: true,
             mon,
-            win_x: mon.left,
+            side,
+            win_x,
             win_y,
-            win_h,
+            thick,
             edges: Vec::new(),
             shown: false,
             autohide: cx.cfg.dock.autohide,
@@ -244,19 +315,26 @@ impl Dock {
             return;
         }
         let s = cx.s;
-        let (w, h) = ((220.0 * s) as i32, (26.0 * s) as i32);
+        // A strip centred on the Dock's edge, with a bar drawn near that edge.
+        let (long, thin) = ((220.0 * s) as i32, (26.0 * s) as i32);
         let hwnd = app::create_window(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, None);
-        let x = self.mon.left + (self.mw() - w) / 2;
+        let m = self.mon;
+        let (x, y, w, h) = match self.side {
+            Side::Bottom => (m.left + (m.right - m.left - long) / 2, m.bottom - thin, long, thin),
+            Side::Left => (m.left, m.top + (m.bottom - m.top - long) / 2, thin, long),
+            Side::Right => (m.right - thin, m.top + (m.bottom - m.top - long) / 2, thin, long),
+        };
         unsafe {
-            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, self.mon.bottom - h, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         match Surface::new(&cx.gfx, hwnd, w as u32, h as u32) {
             Ok(surf) => {
-                let (bw, bh) = (140.0 * s, 6.0 * s);
-                let (bx, by) = ((w as f32 - bw) / 2.0, h as f32 - 11.0 * s);
+                let geo = Geo { side: self.side, thick: thin as f32 };
+                let (bl, bt) = (140.0 * s, 6.0 * s);
+                let (bx, by, bw, bh) = geo.rc((long as f32 - bl) / 2.0, thin as f32 - 11.0 * s, bl, bt);
                 surf.begin(&cx.gfx);
-                cx.gfx.fill_rrect(rect(bx - 1.5 * s, by - 1.5 * s, bw + 3.0 * s, bh + 3.0 * s), bh, rgba(0.0, 0.0, 0.0, 0.4));
-                cx.gfx.fill_rrect(rect(bx, by, bw, bh), bh / 2.0, rgba(1.0, 1.0, 1.0, 0.9));
+                cx.gfx.fill_rrect(rect(bx - 1.5 * s, by - 1.5 * s, bw + 3.0 * s, bh + 3.0 * s), bt, rgba(0.0, 0.0, 0.0, 0.4));
+                cx.gfx.fill_rrect(rect(bx, by, bw, bh), bt / 2.0, rgba(1.0, 1.0, 1.0, 0.9));
                 surf.end(&cx.gfx);
                 self.handle = Some((hwnd, surf));
             }
@@ -277,8 +355,7 @@ impl Dock {
     /// Finger or pen. Handling these messages keeps Windows from turning
     /// them into mouse messages, whose hover logic does not suit a finger.
     fn on_pointer(&mut self, cx: &mut Ctx, menu: &mut Menu, msg: u32, lp: LPARAM) -> Option<LRESULT> {
-        let x = (lp_x(lp) - self.win_x) as f32;
-        let y = (lp_y(lp) - self.win_y) as f32;
+        let (x, y) = self.geo().logical((lp_x(lp) - self.win_x) as f32, (lp_y(lp) - self.win_y) as f32);
         match msg {
             WM_POINTERDOWN => {
                 if self.hides() && self.hide.target > 0.5 {
@@ -327,34 +404,68 @@ impl Dock {
         self.mon
     }
 
-    fn mw(&self) -> i32 {
-        self.mon.right - self.mon.left
+    /// The display's size along the Dock's edge.
+    fn len(&self) -> i32 {
+        if self.side == Side::Bottom { self.mon.right - self.mon.left } else { self.mon.bottom - self.mon.top }
+    }
+
+    fn geo(&self) -> Geo {
+        Geo { side: self.side, thick: self.thick as f32 }
+    }
+
+    /// Screen pixels of a point given as (along, across).
+    fn screen(&self, a: f32, c: f32) -> (i32, i32) {
+        let (x, y) = self.geo().pt(a, c);
+        (self.win_x + x as i32, self.win_y + y as i32)
+    }
+
+    /// How far along the Dock a screen point is.
+    fn along(&self, x: i32, y: i32) -> f32 {
+        if self.side == Side::Bottom { (x - self.win_x) as f32 } else { (y - self.win_y) as f32 }
     }
 
     /// Keep maximized windows clear of a Dock that does not hide.
     fn reserve(&self, cx: &Ctx) {
         appbar::unregister(self.glass.hwnd);
         if !cx.cfg.dock.autohide {
-            let m = self.mon;
-            appbar::register(self.glass.hwnd, ABE_BOTTOM, RECT { left: m.left, top: m.bottom - Self::reserved_height(cx), right: m.right, bottom: m.bottom });
+            let (m, t) = (self.mon, Self::reserved_height(cx));
+            let (edge, rc) = match self.side {
+                Side::Bottom => (ABE_BOTTOM, RECT { top: m.bottom - t, ..m }),
+                Side::Left => (ABE_LEFT, RECT { right: m.left + t, ..m }),
+                Side::Right => (ABE_RIGHT, RECT { left: m.right - t, ..m }),
+            };
+            appbar::register(self.glass.hwnd, edge, rc);
         }
     }
 
-    /// Thin catchers along the bottom of every other display: pushing the
-    /// pointer there brings the Dock over.
+    /// Thin catchers along the Dock's edge of every other display: pushing
+    /// the pointer there brings the Dock over.
     fn make_edges(&mut self) {
         unsafe {
             for (h, _) in self.edges.drain(..) {
                 let _ = DestroyWindow(h);
             }
-            for m in crate::win::monitors::list() {
+            let all = crate::win::monitors::list();
+            for &m in &all {
                 if m == self.mon {
+                    continue;
+                }
+                // A side that another display continues past can't be pushed
+                // against: the pointer just crosses over.
+                let mid = (m.top + m.bottom) / 2;
+                let beyond = match self.side {
+                    Side::Bottom => None,
+                    Side::Left => Some(m.left - 1),
+                    Side::Right => Some(m.right),
+                };
+                if beyond.is_some_and(|x| all.iter().any(|o| x >= o.left && x < o.right && mid >= o.top && mid < o.bottom)) {
                     continue;
                 }
                 let h = app::create_window(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, None);
                 // Alpha 1: invisible, yet it still receives the mouse.
                 let _ = SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA);
-                let _ = SetWindowPos(h, Some(HWND_TOPMOST), m.left, m.bottom - 2, m.right - m.left, 2, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let (x, y, w, ht) = place(self.side, m, 2);
+                let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 self.edges.push((h, m));
             }
         }
@@ -366,13 +477,12 @@ impl Dock {
             return;
         }
         self.mon = mon;
-        let mw = self.mw();
-        self.win_x = mon.left;
-        self.win_y = mon.bottom - self.win_h;
+        let (x, y, w, h) = place(self.side, mon, self.thick);
+        (self.win_x, self.win_y) = (x, y);
         unsafe {
-            let _ = SetWindowPos(self.hwnd, None, self.win_x, self.win_y, mw, self.win_h, SWP_NOACTIVATE | SWP_NOZORDER);
+            let _ = SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
         }
-        self.surf.resize(&cx.gfx, mw as u32, self.win_h as u32);
+        self.surf.resize(&cx.gfx, w as u32, h as u32);
         self.reserve(cx);
         self.make_edges();
         self.raise();
@@ -616,8 +726,8 @@ impl Dock {
         let i = self.items.iter().position(|it| it.kind == Kind::App && it.key.matches(key))?;
         let (left, w, _) = *self.lay.slots.get(i)?;
         let m = metrics(cx);
-        let py = self.win_h as f32 - m.margin - m.panel_h;
-        Some((self.win_x + (left + w / 2.0) as i32, self.win_y + (py + m.panel_h / 2.0) as i32))
+        let py = self.thick as f32 - m.margin - m.panel_h;
+        Some(self.screen(left + w / 2.0, py + m.panel_h / 2.0))
     }
 
     /// Show an auto-hidden Dock for a moment (a window is minimizing into it).
@@ -629,7 +739,7 @@ impl Dock {
         }
     }
 
-    /// Height in pixels the Dock occupies at the bottom of the screen.
+    /// Pixels the Dock occupies at its edge of the screen.
     pub fn reserved_height(cx: &Ctx) -> i32 {
         let m = metrics(cx);
         (m.panel_h + m.margin * 2.0).ceil() as i32
@@ -637,7 +747,9 @@ impl Dock {
 
     fn layout(&self, cx: &Ctx) -> Lay {
         let m = metrics(cx);
-        let w = self.mw() as f32;
+        // At a side, the Dock is centred in what the menu bar leaves.
+        let top = if self.side != Side::Bottom && cx.cfg.menubar.enabled { (cx.cfg.menubar.height.clamp(20.0, 48.0) * cx.s).round() } else { 0.0 };
+        let w = self.len() as f32 - top;
         let slot_w: Vec<f32> = self
             .items
             .iter()
@@ -647,7 +759,7 @@ impl Dock {
             })
             .collect();
         let rest_total: f32 = slot_w.iter().sum();
-        let rest_start = (w - rest_total) / 2.0;
+        let rest_start = top + (w - rest_total) / 2.0;
         let amt = self.mag.v.max(0.0);
         let radius = 2.6 * (m.icon + m.gap);
 
@@ -684,7 +796,7 @@ impl Dock {
             x += slot.1;
         }
         let total = x - start;
-        let panel_y = self.win_h as f32 - m.margin - m.panel_h + self.hide.v.max(0.0) * (m.panel_h + m.margin + 2.0);
+        let panel_y = self.thick as f32 - m.margin - m.panel_h + self.hide.v.max(0.0) * (m.panel_h + m.margin + 2.0);
         Lay { panel: (start - m.pad_x, panel_y, total + m.pad_x * 2.0, m.panel_h), slots }
     }
 
@@ -699,9 +811,11 @@ impl Dock {
             return;
         }
         let m = metrics(cx);
-        let (px, _, pw, _) = self.layout(cx).panel;
-        let top = self.win_y + self.win_h - (m.margin + m.panel_h) as i32;
-        let (left, right) = (self.win_x + px as i32, self.win_x + (px + pw) as i32);
+        // The panel's place while shown, in screen pixels.
+        let (pa, _, pl, _) = self.layout(cx).panel;
+        let (x, y, w, h) = self.geo().rc(pa, self.thick as f32 - m.margin - m.panel_h, pl, m.panel_h + m.margin);
+        let (left, top) = (self.win_x + x as i32, self.win_y + y as i32);
+        let (right, bottom) = (left + w as i32, top + h as i32);
         // Windows have an invisible border of a few pixels for resizing.
         let edge = (8.0 * cx.s) as i32;
         let covered = cx.tracker.wins.iter().any(|w| unsafe {
@@ -710,7 +824,7 @@ impl Dock {
                 && !IsIconic(w.hwnd).as_bool()
                 && GetWindowRect(w.hwnd, &mut r).is_ok()
                 && r.bottom - edge > top
-                && r.top < self.mon.bottom
+                && r.top + edge < bottom
                 && r.left + edge < right
                 && r.right - edge > left
         });
@@ -768,8 +882,8 @@ impl Dock {
         let m = metrics(cx);
         let (px, py, pw, _) = self.lay.panel;
         let edge = 6.0 * cx.s;
-        // With auto-hide, the whole bottom edge of the screen keeps the Dock up.
-        if self.hides() && y >= self.win_h as f32 - 3.0 * cx.s {
+        // With auto-hide, the whole screen edge keeps the Dock up.
+        if self.hides() && y >= self.thick as f32 - 3.0 * cx.s {
             return true;
         }
         x >= px - edge && x <= px + pw + edge && y >= py - m.extra * self.mag.v.clamp(0.0, 1.0) - edge
@@ -777,14 +891,14 @@ impl Dock {
 
     pub fn on_msg(&mut self, cx: &mut Ctx, menu: &mut Menu, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         if let Some(&(_, mon)) = self.edges.iter().find(|e| e.0 == hwnd) {
-            // Pointer pushed against the bottom of another display: come over.
+            // Pointer pushed against the edge of another display: come over.
             if msg == WM_MOUSEMOVE && self.drag.is_none() && !menu.visible {
                 let mut pt = POINT::default();
                 unsafe {
                     let _ = GetCursorPos(&mut pt);
                 }
                 self.move_to(cx, mon);
-                self.enter((pt.x - self.win_x) as f32);
+                self.enter(self.along(pt.x, pt.y));
             }
             return Some(LRESULT(0));
         }
@@ -807,7 +921,7 @@ impl Dock {
                 unsafe {
                     let _ = GetCursorPos(&mut pt);
                 }
-                self.enter((pt.x - self.win_x) as f32);
+                self.enter(self.along(pt.x, pt.y));
             }
             return None;
         }
@@ -816,7 +930,7 @@ impl Dock {
         }
         match msg {
             WM_LBUTTONDOWN => {
-                let (x, y) = (lp_x(lp) as f32, lp_y(lp) as f32);
+                let (x, y) = self.geo().logical(lp_x(lp) as f32, lp_y(lp) as f32);
                 if let Some(i) = self.hover_idx.filter(|&i| self.items.get(i).is_some_and(|it| it.kind == Kind::App)) {
                     self.drag = Some(Drag { idx: i, start: (x, y), pos: (x, y), active: false });
                     unsafe {
@@ -826,7 +940,7 @@ impl Dock {
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE if self.drag.is_some() => {
-                let (x, y) = (lp_x(lp) as f32, lp_y(lp) as f32);
+                let (x, y) = self.geo().logical(lp_x(lp) as f32, lp_y(lp) as f32);
                 self.drag_to(cx, x, y);
                 Some(LRESULT(0))
             }
@@ -840,7 +954,7 @@ impl Dock {
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE => {
-                let (x, y) = (lp_x(lp) as f32, lp_y(lp) as f32);
+                let (x, y) = self.geo().logical(lp_x(lp) as f32, lp_y(lp) as f32);
                 if !self.in_zone(cx, x, y) {
                     self.leave();
                     return Some(LRESULT(0));
@@ -949,14 +1063,16 @@ impl Dock {
         }
     }
 
-    /// App key of item `i` and where its preview should hang (icon centre x, Dock top y).
-    pub fn preview_target(&self, i: usize) -> Option<(AppKey, (i32, i32))> {
+    /// App key of item `i` and where its preview should hang: the point of
+    /// the panel's inner face level with the icon, and the Dock's edge.
+    pub fn preview_target(&self, i: usize) -> Option<(AppKey, (i32, i32, Side))> {
         let it = self.items.get(i).filter(|it| it.kind == Kind::App && it.running)?;
         let (left, w, _) = *self.lay.slots.get(i)?;
-        Some((it.key.clone(), (self.win_x + (left + w / 2.0) as i32, self.win_y + self.lay.panel.1 as i32)))
+        let (x, y) = self.screen(left + w / 2.0, self.lay.panel.1);
+        Some((it.key.clone(), (x, y, self.side)))
     }
 
-    /// How far up an icon must be pulled to take it out of the Dock.
+    /// How far out an icon must be pulled to take it out of the Dock.
     fn remove_distance(cx: &Ctx) -> f32 {
         metrics(cx).panel_h * 1.6
     }
@@ -1034,7 +1150,8 @@ impl Dock {
                 let _ = GetCursorPos(&mut pt);
                 let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt);
             }
-            if !self.in_zone(cx, pt.x as f32, pt.y as f32) {
+            let (x, y) = self.geo().logical(pt.x as f32, pt.y as f32);
+            if !self.in_zone(cx, x, y) {
                 self.leave();
             }
         }
@@ -1048,7 +1165,7 @@ impl Dock {
     }
 
     /// The running app under the pointer, if any.
-    pub fn hovered_app(&self) -> Option<(AppKey, (i32, i32))> {
+    pub fn hovered_app(&self) -> Option<(AppKey, (i32, i32, Side))> {
         if !self.hover || self.drag.is_some_and(|d| d.active) {
             return None;
         }
@@ -1098,8 +1215,8 @@ impl Dock {
             items.push(MenuItem::sep());
             items.push(MenuItem::new("Quit WinMacDock", Cmd::QuitSelf));
         }
-        let (x, y) = self.menu_anchor(cx);
-        menu.show(cx, items, x, y, Anchor::Above, MENU_TAG_DOCK);
+        let (x, y, anchor) = self.menu_anchor(cx);
+        menu.show(cx, items, x, y, anchor, MENU_TAG_DOCK);
     }
 
     /// Once a minute: the clock tile changes, and the weather is asked for
@@ -1133,17 +1250,24 @@ impl Dock {
         }
         items.push(MenuItem::sep());
         items.push(MenuItem::new("Open in File Explorer", Cmd::Launch(dir)));
-        let (x, y) = self.menu_anchor(cx);
-        menu.show(cx, items, x, y, Anchor::Above, MENU_TAG_DOCK);
+        let (x, y, anchor) = self.menu_anchor(cx);
+        menu.show(cx, items, x, y, anchor, MENU_TAG_DOCK);
     }
 
-    /// Where a menu opens: above the hovered item (or the pointer), in screen pixels.
-    fn menu_anchor(&self, cx: &Ctx) -> (i32, i32) {
-        let x = self.hover_idx.and_then(|i| self.lay.slots.get(i)).map_or(self.cursor, |&(l, w, _)| l + w / 2.0);
-        (self.win_x + x as i32, self.win_y + (self.lay.panel.1 - 10.0 * cx.s) as i32)
+    /// Where a menu opens: next to the hovered item (or the pointer), away
+    /// from the screen edge, in screen pixels.
+    fn menu_anchor(&self, cx: &Ctx) -> (i32, i32, Anchor) {
+        let a = self.hover_idx.and_then(|i| self.lay.slots.get(i)).map_or(self.cursor, |&(l, w, _)| l + w / 2.0);
+        let (x, y) = self.screen(a, self.lay.panel.1 - 10.0 * cx.s);
+        let anchor = match self.side {
+            Side::Bottom => Anchor::Above,
+            Side::Left => Anchor::RightOf,
+            Side::Right => Anchor::LeftOf,
+        };
+        (x, y, anchor)
     }
 
-    /// Item under window x, if any.
+    /// Item at a place along the Dock, if any.
     fn item_at(&self, cx: &Ctx, x: f32) -> Option<usize> {
         let lay = self.layout(cx);
         lay.slots.iter().position(|&(l, w, _)| x >= l && x < l + w).filter(|&i| self.items[i].kind != Kind::Sep)
@@ -1154,7 +1278,8 @@ impl Dock {
         use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE};
         match what {
             DND_OVER => {
-                let x = (lp.0 as i32 - self.win_x) as f32;
+                let (sx, sy) = droptarget::unpack(lp);
+                let x = self.along(sx, sy);
                 self.enter(x);
                 match self.item_at(cx, x).map(|i| self.items[i].kind) {
                     Some(Kind::App) => DROPEFFECT_COPY.0,
@@ -1164,7 +1289,7 @@ impl Dock {
             }
             DND_DROP => {
                 let d = unsafe { Box::from_raw(lp.0 as *mut Dropped) };
-                let x = (d.x - self.win_x) as f32;
+                let x = self.along(d.x, d.y);
                 // Lay the icons out for where the pointer is now, as they are drawn.
                 self.cursor = x;
                 let target = self.item_at(cx, x);
@@ -1250,29 +1375,35 @@ impl Dock {
             self.hover_idx = hit;
             match hit {
                 Some(i) => {
-                    self.label_text = self.items[i].name.clone();
+                    // Beside a Dock at a side there is only so much room.
+                    self.label_text = if self.side == Side::Bottom { self.items[i].name.clone() } else { recent::short(&self.items[i].name, 28) };
                     self.label.set(1.0);
                 }
                 None => self.label.set(0.0),
             }
         }
 
+        let geo = self.geo();
+        // The panel in window pixels.
+        let (wx, wy, ww, wh) = geo.rc(px, py, pw, ph);
         if self.hides() && self.hide.v > 0.985 && !self.hide.active() {
             // Hidden: leave an invisible 2px strip at the screen edge to catch the pointer.
             self.glass.set_opacity(0.0);
-            // The whole bottom edge reveals the Dock: its width cannot be seen while hidden.
-            self.glass.set_rect(self.mon.left, self.mon.bottom - 2, self.mw(), 2, 0);
+            // The whole edge reveals the Dock: its place cannot be seen while hidden.
+            let (x, y, w, h) = place(self.side, self.mon, 2);
+            self.glass.set_rect(x, y, w, h, 0);
         } else {
             self.glass.set_opacity(1.0);
-            self.glass.set_rect(self.win_x + px.round() as i32, self.win_y + py.round() as i32, pw.round() as i32, ph.round() as i32, (20.0 * s) as i32);
+            self.glass.set_rect(self.win_x + wx.round() as i32, self.win_y + wy.round() as i32, ww.round() as i32, wh.round() as i32, (20.0 * s) as i32);
         }
 
         self.surf.begin(&cx.gfx);
         let edge = if cx.dark { rgba(1.0, 1.0, 1.0, 0.16) } else { rgba(1.0, 1.0, 1.0, 0.55) };
-        cx.gfx.stroke_rrect(rect(px.round() + 0.5, py.round() + 0.5, pw.round() - 1.0, ph.round() - 1.0), 20.0 * s, 1.0, edge);
+        cx.gfx.stroke_rrect(rect(wx.round() + 0.5, wy.round() + 0.5, ww.round() - 1.0, wh.round() - 1.0), 20.0 * s, 1.0, edge);
 
         if self.fun.enabled() {
-            self.fun.draw(cx, px, py, pw);
+            // On the panel's upper end, whichever way the Dock lies.
+            self.fun.draw(cx, wx, wy, ww, self.side != Side::Bottom);
         }
 
         let bottom = py + ph - m.pad_bottom;
@@ -1282,7 +1413,8 @@ impl Dock {
             let a = it.appear.v.clamp(0.0, 1.0);
             if it.kind == Kind::Sep {
                 let c = if cx.dark { rgba(1.0, 1.0, 1.0, 0.22 * a) } else { rgba(0.0, 0.0, 0.0, 0.2 * a) };
-                cx.gfx.line(left + w / 2.0, py + 9.0 * s, left + w / 2.0, py + ph - 9.0 * s, 1.0, c);
+                let ((x0, y0), (x1, y1)) = (geo.pt(left + w / 2.0, py + 9.0 * s), geo.pt(left + w / 2.0, py + ph - 9.0 * s));
+                cx.gfx.line(x0, y0, x1, y1, 1.0, c);
                 continue;
             }
 
@@ -1320,6 +1452,9 @@ impl Dock {
             } else {
                 (x, size)
             };
+            // From here on x and y are window pixels.
+            let across = y;
+            let (x, y, _, _) = geo.rc(x, y, size, size);
             let r = rect(x, y, size, size);
             match (&it.icon, it.kind) {
                 (_, Kind::Launchpad) => draw_launchpad(cx, x, y, size, a),
@@ -1349,10 +1484,11 @@ impl Dock {
             }
             if it.running {
                 let c = if cx.dark { rgba(1.0, 1.0, 1.0, 0.85 * a) } else { rgba(0.0, 0.0, 0.0, 0.6 * a) };
-                cx.gfx.fill_circle(left + w / 2.0, py + ph - 5.0 * s, 2.0 * s, c);
+                let (dx, dy) = geo.pt(left + w / 2.0, py + ph - 5.0 * s);
+                cx.gfx.fill_circle(dx, dy, 2.0 * s, c);
             }
             if self.hover_idx == Some(i) {
-                self.label_pos = (left + w / 2.0, y);
+                self.label_pos = (left + w / 2.0, across);
             }
         }
 
@@ -1360,7 +1496,7 @@ impl Dock {
         if let Some(d) = self.drag.filter(|d| d.active) {
             if let Some(it) = self.items.get(d.idx) {
                 let size = m.icon * m.max_scale.max(1.2);
-                let (x, y) = (d.pos.0 - size / 2.0, (d.pos.1 - size / 2.0).max(0.0));
+                let (x, y, _, _) = geo.rc(d.pos.0 - size / 2.0, (d.pos.1 - size / 2.0).max(0.0), size, size);
                 let removing = self.drag_removes(cx, &d);
                 let a = if removing { 0.55 } else { 0.95 };
                 match &it.icon {
@@ -1368,21 +1504,26 @@ impl Dock {
                     None => cx.gfx.fill_rrect(rect(x, y, size, size), size * 0.22, rgba(0.5, 0.5, 0.55, 0.8 * a)),
                 }
                 if removing {
-                    let r = rect(d.pos.0 - 40.0 * s, (y - 30.0 * s).max(0.0), 80.0 * s, 24.0 * s);
+                    let r = rect((x + size / 2.0 - 40.0 * s).max(0.0), (y - 30.0 * s).max(0.0), 80.0 * s, 24.0 * s);
                     cx.gfx.fill_rrect(r, 7.0 * s, rgba(0.16, 0.16, 0.17, 0.92));
                     cx.gfx.text("Remove", 12.5 * s, 600, r, 0, rgba(1.0, 1.0, 1.0, 0.95));
                 }
             }
         }
 
-        // Name label above the hovered icon.
+        // Name label above the hovered icon (beside it for a Dock at a side).
         let la = self.label.v.clamp(0.0, 1.0);
         if la > 0.01 && !self.label_text.is_empty() {
             let tw = cx.gfx.text_width(&self.label_text, 13.0 * s, 400);
             let (lw, lh) = (tw + 22.0 * s, 26.0 * s);
-            let lx = (self.label_pos.0 - lw / 2.0).clamp(4.0, self.mw() as f32 - lw - 4.0);
-            let ly = (self.label_pos.1 - lh - 8.0 * s - (1.0 - la) * 4.0 * s).max(0.0);
-            let r = rect(lx, ly, lw, lh);
+            let off = 8.0 * s + (1.0 - la) * 4.0 * s;
+            let r = if self.side == Side::Bottom {
+                let lx = (self.label_pos.0 - lw / 2.0).clamp(4.0, self.len() as f32 - lw - 4.0);
+                rect(lx, (self.label_pos.1 - lh - off).max(0.0), lw, lh)
+            } else {
+                let (x, y, w, h) = geo.rc(self.label_pos.0 - lh / 2.0, (self.label_pos.1 - off - lw).max(0.0), lh, lw);
+                rect(x, y, w, h)
+            };
             let (bg, fg) = if cx.dark {
                 (rgba(0.16, 0.16, 0.17, 0.92 * la), rgba(1.0, 1.0, 1.0, 0.95 * la))
             } else {

@@ -129,6 +129,8 @@ pub struct DockCfg {
     /// Maximum scale of the icon under the cursor (1.0 disables magnification).
     pub magnification: f32,
     pub autohide: bool,
+    /// The screen edge the Dock is on: "bottom", "left" or "right".
+    pub position: String,
     /// Executable paths, .lnk paths, or `shell:AppsFolder\<AppUserModelID>`.
     pub pinned: Vec<String>,
     /// With `autohide`: stay in view until a window needs the Dock's place.
@@ -225,6 +227,7 @@ impl Default for DockCfg {
             icon_size: 48.0,
             magnification: 1.7,
             autohide: false,
+            position: "bottom".into(),
             pinned: vec![
                 r"C:\Windows\explorer.exe".into(),
                 r"shell:AppsFolder\MSEdge".into(),
