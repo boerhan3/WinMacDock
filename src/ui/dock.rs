@@ -27,6 +27,8 @@ enum Kind {
     Launchpad,
     App,
     Sep,
+    /// A minimized window, shown as a small picture of it.
+    MinWin,
     Downloads,
     Trash,
 }
@@ -38,6 +40,9 @@ struct Item {
     launch: String,
     name: String,
     icon: Option<ID2D1Bitmap>,
+    /// MinWin: the window, and its app's icon (drawn as a badge).
+    win: isize,
+    badge: Option<ID2D1Bitmap>,
     pinned: bool,
     running: bool,
     removing: bool,
@@ -411,6 +416,8 @@ impl Dock {
                 name: icons::display_name(&p),
                 launch: p,
                 icon: Some(icon),
+                win: 0,
+                badge: None,
                 pinned: true,
                 running: false,
                 removing: false,
@@ -484,6 +491,8 @@ impl Dock {
                     key,
                     launch,
                     icon,
+                    win: 0,
+                    badge: None,
                     pinned: false,
                     running: true,
                     removing: false,
@@ -493,8 +502,49 @@ impl Dock {
                 },
             );
         }
+        self.sync_minimized(cx, animate);
         self.items.retain(|it| !(it.removing && !it.appear.active() && it.appear.v < 0.02));
         self.dirty = true;
+    }
+
+    /// Minimized windows sit right of the separator, each as a small picture.
+    fn sync_minimized(&mut self, cx: &mut Ctx, animate: bool) {
+        let px = Self::icon_px(cx);
+        let minimized: Vec<(HWND, AppKey)> = if cx.cfg.dock.minimized {
+            cx.tracker.wins.iter().filter(|w| unsafe { IsIconic(w.hwnd).as_bool() }).map(|w| (w.hwnd, w.key.clone())).collect()
+        } else {
+            Vec::new()
+        };
+        for it in self.items.iter_mut().filter(|i| i.kind == Kind::MinWin) {
+            if minimized.iter().any(|(h, _)| h.0 as isize == it.win) {
+                // The picture may arrive a moment after the window is gone.
+                if it.icon.is_none() {
+                    it.icon = crate::ui::minfx::thumb(HWND(it.win as *mut _));
+                }
+            } else if !it.removing {
+                it.removing = true;
+                it.appear.set(0.0);
+                if !(animate && cx.animate) {
+                    it.appear.snap(0.0);
+                }
+            }
+        }
+        for (hwnd, key) in minimized {
+            if self.items.iter().any(|it| it.kind == Kind::MinWin && it.win == hwnd.0 as isize && !it.removing) {
+                continue;
+            }
+            let app_icon = self.items.iter().find(|it| it.kind == Kind::App && it.key.matches(&key)).and_then(|it| it.icon.clone()).or_else(|| icons::load(&cx.gfx, &key.launch_target(), px));
+            // Without a picture (the app can't be captured) a plain tile stands in.
+            let mut it = Item::fixed(Kind::MinWin, &recent::short(&tracker::title(hwnd), 48), crate::ui::minfx::thumb(hwnd));
+            it.win = hwnd.0 as isize;
+            it.badge = app_icon;
+            it.key = key;
+            it.appear = Spring::new(if animate && cx.animate { 0.0 } else { 1.0 }, 260.0, 26.0);
+            it.appear.set(1.0);
+            let at = self.items.iter().position(|i| i.kind == Kind::Sep).map_or(self.items.len(), |i| i + 1);
+            self.items.insert(at, it);
+        }
+        crate::ui::minfx::prune_thumbs();
     }
 
     pub fn set_pinned(&mut self, cx: &mut Ctx, launch: &str, pinned: bool) {
@@ -825,6 +875,7 @@ impl Dock {
         match it.kind {
             Kind::Launchpad => cx.cmds.push(Cmd::Launchpad),
             Kind::Downloads => self.downloads_menu(cx, menu),
+            Kind::MinWin => cx.cmds.push(Cmd::Activate(HWND(it.win as *mut _))),
             Kind::Trash => shell_open("shell:RecycleBinFolder"),
             Kind::Sep => {}
             Kind::App => {
@@ -992,6 +1043,8 @@ impl Dock {
                     items.push(MenuItem::sep());
                     items.push(MenuItem::new("Quit", Cmd::CloseApp(it.key.clone())));
                 }
+            } else if it.kind == Kind::MinWin {
+                items.push(MenuItem::new("Restore", Cmd::Activate(HWND(it.win as *mut _))));
             } else if it.kind == Kind::Downloads {
                 if let Some(dir) = recent::downloads_dir() {
                     items.push(MenuItem::new("Open Downloads", Cmd::Launch(dir)));
@@ -1202,6 +1255,26 @@ impl Dock {
             let r = rect(x, y, size, size);
             match (&it.icon, it.kind) {
                 (_, Kind::Launchpad) => draw_launchpad(cx, x, y, size, a),
+                (thumb, Kind::MinWin) => {
+                    // The window's picture, fitted into the icon's square, with
+                    // its app's icon in the corner.
+                    let (pw, ph) = thumb.as_ref().map_or((16.0, 10.0), |b| unsafe {
+                        let sz = b.GetSize();
+                        (sz.width.max(1.0), sz.height.max(1.0))
+                    });
+                    let k = (size / pw).min(size * 0.86 / ph);
+                    let (tw, th) = (pw * k, ph * k);
+                    let tr = rect(x + (size - tw) / 2.0, y + (size - th) / 2.0, tw, th);
+                    match thumb {
+                        Some(bmp) => cx.gfx.bitmap(bmp, tr, a),
+                        None => cx.gfx.fill_rrect(tr, 3.0 * s, if cx.dark { rgba(0.26, 0.26, 0.28, a) } else { rgba(0.93, 0.93, 0.95, a) }),
+                    }
+                    cx.gfx.stroke_rrect(tr, 2.0 * s, 1.0, rgba(0.0, 0.0, 0.0, 0.25 * a));
+                    if let Some(b) = &it.badge {
+                        let bs = size * 0.46;
+                        cx.gfx.bitmap(b, rect(x + size - bs, y + size - bs, bs, bs), a);
+                    }
+                }
                 (Some(bmp), _) => cx.gfx.bitmap(bmp, r, a),
                 (None, _) => cx.gfx.fill_rrect(r, size * 0.22, rgba(0.5, 0.5, 0.55, 0.8 * a)),
             }
@@ -1263,6 +1336,8 @@ impl Item {
             launch: String::new(),
             name: name.into(),
             icon,
+            win: 0,
+            badge: None,
             pinned: true,
             running: false,
             removing: false,

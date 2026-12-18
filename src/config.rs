@@ -135,6 +135,8 @@ pub struct DockCfg {
     pub smart_hide: bool,
     /// A Downloads folder next to the Recycle Bin.
     pub downloads: bool,
+    /// Minimized windows get their own place (a small picture) in the Dock.
+    pub minimized: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -222,6 +224,7 @@ impl Default for DockCfg {
             ],
             smart_hide: false,
             downloads: true,
+            minimized: true,
         }
     }
 }

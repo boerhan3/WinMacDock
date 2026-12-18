@@ -172,6 +172,7 @@ impl MinFx {
         // The window is gone already; a recent picture of it (taken in the
         // background while it was in front) still gives the smooth effect.
         if let Some((px, w, h, frame)) = cached(target, from) {
+            keep_thumb(cx, target, &px, w, h);
             if let Some(bmp) = cx.gfx.create_bitmap(w as u32, h as u32, &px) {
                 self.begin_picture(cx, bmp, frame, dest);
                 return;
@@ -373,7 +374,35 @@ fn update(thumb: isize, dest: RECT, src: Option<RECT>, opacity: u8) {
 /// The window's picture as a Direct2D bitmap, and its frame on screen.
 fn capture(cx: &Ctx, hwnd: HWND) -> Option<(ID2D1Bitmap, RECT)> {
     let (px, w, h, frame) = capture_pixels(hwnd, 8.0 * cx.s)?;
+    keep_thumb(cx, hwnd, &px, w, h);
     Some((cx.gfx.create_bitmap(w as u32, h as u32, &px)?, frame))
+}
+
+// ---- small pictures of minimized windows, for the Dock ----------------------
+
+thread_local! {
+    static THUMBS: std::cell::RefCell<std::collections::HashMap<isize, ID2D1Bitmap>> = Default::default();
+}
+
+/// Keep a small copy of a window's picture, taken as it was minimized.
+fn keep_thumb(cx: &Ctx, hwnd: HWND, px: &[u8], w: i32, h: i32) {
+    let (mut px, mut w, mut h) = (px.to_vec(), w, h);
+    while w > 360 && h > 2 {
+        (px, w, h) = half(&px, w, h);
+    }
+    if let Some(bmp) = cx.gfx.create_bitmap(w as u32, h as u32, &px) {
+        THUMBS.with(|t| t.borrow_mut().insert(hwnd.0 as isize, bmp));
+    }
+}
+
+/// The picture of a minimized window, if one was taken.
+pub fn thumb(hwnd: HWND) -> Option<ID2D1Bitmap> {
+    THUMBS.with(|t| t.borrow().get(&(hwnd.0 as isize)).cloned())
+}
+
+/// Forget pictures of windows that are no longer minimized.
+pub fn prune_thumbs() {
+    THUMBS.with(|t| t.borrow_mut().retain(|&h, _| unsafe { IsIconic(HWND(h as *mut _)).as_bool() }));
 }
 
 // ---- background snapshots of the window in front -----------------------------

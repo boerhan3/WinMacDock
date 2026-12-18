@@ -491,6 +491,12 @@ fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D
         ui.cx.cfg.dock.downloads = v;
         ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
     }
+    let g = f.group(ui, 1, 44.0);
+    let mut v = ui.cx.cfg.dock.minimized;
+    if switch_row(ui, &g, 0, "Show minimized windows in the Dock", &mut v) {
+        ui.cx.cfg.dock.minimized = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+    }
     f.note(ui, "Drop files on an app in the Dock to open them there, or on the Recycle Bin to delete them.");
 
     f.caption(ui, "Apps in the Dock");
