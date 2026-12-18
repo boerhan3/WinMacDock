@@ -34,7 +34,7 @@ struct Area {
     y: i32,
     w: i32,
     h: i32,
-    /// Height of the buttons' centre line (0: the usual place).
+    /// Height of the buttons' centre line: the middle of the native buttons.
     cy: i32,
 }
 
@@ -146,7 +146,16 @@ fn probe(h: HWND, s: f32) -> Result<Option<Area>, ()> {
         }
         bottom += step;
     }
-    Ok(Some(Area { x: left - r.left, y: 0, w: r.right - left, h: (bottom - r.top + step).max((24.0 * s) as i32), cy: 0 }))
+    // The last step may have stopped short: find the exact end, so the
+    // buttons can sit on the centre line of the ones they cover.
+    for _ in 0..step {
+        if !is_button(hit_test(h, probe_x, bottom + 1).ok_or(())?) {
+            break;
+        }
+        bottom += 1;
+    }
+    let height = (bottom - r.top + 1).max((20.0 * s) as i32);
+    Ok(Some(Area { x: left - r.left, y: 0, w: r.right - left, h: height, cy: height / 2 }))
 }
 
 /// Where DWM says the caption buttons are (screen pixels), if it has any.
@@ -210,7 +219,7 @@ fn unreported(h: HWND, r: &RECT, s: f32) -> Result<Option<Area>, ()> {
 }
 
 /// Title-bar colour next to the buttons, if that spot really shows this window.
-fn sample(h: HWND, x: i32, y: i32) -> Option<(f32, f32, f32)> {
+fn sample_at(h: HWND, x: i32, y: i32) -> Option<(f32, f32, f32)> {
     unsafe {
         let top = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
         if top != h {
@@ -220,6 +229,18 @@ fn sample(h: HWND, x: i32, y: i32) -> Option<(f32, f32, f32)> {
         let c = GetPixel(dc, x, y).0;
         ReleaseDC(None, dc);
         (c != 0xFFFF_FFFF).then(|| ((c & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, ((c >> 16) & 0xFF) as f32 / 255.0))
+    }
+}
+
+/// Title-bar colour beside a strip `height` tall. One pixel can land on a
+/// border line or an icon, so three are read and the odd one out is dropped.
+fn sample(h: HWND, x: i32, top: i32, height: i32) -> Option<(f32, f32, f32)> {
+    let at = |part: i32| sample_at(h, x, top + height * part / 4);
+    let (a, b, c) = (at(1), at(2), at(3));
+    if a == c {
+        a.or(b)
+    } else {
+        b.or(a).or(c)
     }
 }
 
@@ -511,7 +532,7 @@ impl Traffic {
 /// For touch they spread out to where Windows' own buttons are, in Windows'
 /// order (minimize, zoom, close), so a finger can hit them.
 fn lights(w: f32, h: f32, s: f32, cy: i32, touch: bool) -> [(f32, f32); 3] {
-    let y = if cy > 0 { cy as f32 } else { (h / 2.0).min(16.0 * s) };
+    let y = if cy > 0 { cy as f32 } else { h / 2.0 };
     if touch {
         return [(w * 5.0 / 6.0, y), (w / 6.0, y), (w / 2.0, y)];
     }
@@ -523,7 +544,7 @@ fn lights(w: f32, h: f32, s: f32, cy: i32, touch: bool) -> [(f32, f32); 3] {
 fn place(ov: &mut Overlay, a: Area) {
     let Some(r) = frame_bounds(ov.target) else { return };
     let placed = (r.left + a.x, r.top + a.y, a.w, a.h);
-    if let Some(bg) = sample(ov.target, placed.0 - 3, placed.1 + 3) {
+    if let Some(bg) = sample(ov.target, placed.0 - 3, placed.1, placed.3) {
         if bg != ov.bg {
             ov.bg = bg;
             ov.dirty = true;
