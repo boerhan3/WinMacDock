@@ -581,7 +581,7 @@ impl App {
             t.redraw();
         }
         if let Some(bar) = &mut self.menubar {
-            bar.status_changed();
+            bar.status_changed(&self.cx);
         }
     }
 
@@ -591,6 +591,12 @@ impl App {
             let _ = PostMessageW(Some(main), WM_TIMER, WPARAM(TIMER_CLOCK), LPARAM(0));
             SetTimer(Some(main), TIMER_SNAP, 3000, None);
             crate::win::trash::watch(main);
+            // Brightness changes (keys, Quick Settings, our slider) arrive as WM_POWERBROADCAST.
+            let _ = windows::Win32::System::Power::RegisterPowerSettingNotification(
+                HANDLE(main.0),
+                &windows::Win32::System::SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            );
             SetTimer(Some(main), TIMER_TOUCH, 100, None);
             if self.wallpaper.is_some() {
                 SetTimer(Some(main), TIMER_WALLPAPER, wallpaper::ACTIVE_MS, None);
@@ -658,7 +664,7 @@ impl App {
         }
         if sec == Section::TrayFilter {
             if let Some(bar) = &mut self.menubar {
-                bar.status_changed();
+                bar.status_changed(&self.cx);
             }
         }
         if all || sec == Section::Spotlight {
@@ -971,9 +977,20 @@ impl App {
                     bar.privacy_changed();
                 }
             }
+            WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
+                // The screen brightness (the one power setting we asked to hear about).
+                let set = unsafe { &*(lp.0 as *const windows::Win32::System::Power::POWERBROADCAST_SETTING) };
+                if set.PowerSetting == windows::Win32::System::SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS && set.DataLength >= 4 {
+                    let pct = u32::from_ne_bytes(unsafe { std::ptr::read_unaligned(set.Data.as_ptr() as *const [u8; 4]) });
+                    if let Some(bar) = &mut self.menubar {
+                        bar.brightness_changed(&self.cx, pct);
+                    }
+                }
+                return Some(LRESULT(1));
+            }
             WM_APP_STATUS | WM_POWERBROADCAST => {
                 if let Some(bar) = &mut self.menubar {
-                    bar.status_changed();
+                    bar.status_changed(&self.cx);
                 }
             }
             WM_APP_SYS => {

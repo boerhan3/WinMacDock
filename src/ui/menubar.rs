@@ -14,7 +14,7 @@ use crate::app::{self, Cmd, Ctx};
 use crate::render::anim::{lerp, Spring};
 use crate::render::gfx::Surface;
 use crate::ui::menu::{Anchor, Menu, MenuItem};
-use crate::ui::notch::Notch;
+use crate::ui::notch::{Hud, Notch};
 use crate::ui::popover::{FqApp, Kind, Popover, SysState};
 use crate::ui::tooltip::Tooltip;
 use crate::util::{lp_x, rect, rgba, WM_MOUSELEAVE};
@@ -293,15 +293,57 @@ impl MenuBar {
     pub fn tick_clock(&mut self, cx: &Ctx) -> u32 {
         let (text, next) = status::clock_text(cx.cfg.menubar.clock_24h);
         self.clock = text;
+        let before = self.status_now();
         self.status.refresh();
+        // The battery runs down without telling: a low battery is noticed here.
+        self.status_news(cx, before);
         // Drop icons whose app has gone away without removing them.
         self.tray.retain(|t| unsafe { IsWindow(Some(t.owner)).as_bool() });
         self.dirty = true;
         next
     }
 
-    pub fn status_changed(&mut self) {
+    /// Volume, mute and battery as they are now (to see what changed).
+    fn status_now(&self) -> (f32, bool, Option<(u8, bool)>) {
+        (self.status.volume, self.status.muted, self.status.battery)
+    }
+
+    /// Show in the notch what changed since `before`. Changes made in our own
+    /// popover are left out: its slider already shows them.
+    fn status_news(&mut self, cx: &Ctx, before: (f32, bool, Option<(u8, bool)>)) {
+        if !cx.cfg.menubar.notch_hud {
+            return;
+        }
+        let (vol, muted, battery) = before;
+        if ((self.status.volume - vol).abs() > 0.004 || self.status.muted != muted) && !self.popover.visible {
+            self.notch.show_hud(Hud::Volume { level: self.status.volume, muted: self.status.muted });
+        }
+        if let (Some((p0, ac0)), Some((p, ac))) = (battery, self.status.battery) {
+            // Plugged in or out; or, on battery, down past 20% or 10%.
+            let crossed = !ac && [20, 10].iter().any(|&l| p0 > l && p <= l);
+            if ac != ac0 || crossed {
+                self.notch.show_hud(Hud::Power { percent: p, plugged: ac });
+            }
+        }
+    }
+
+    /// The screen brightness changed (0–100). The first report after start
+    /// only tells where it is.
+    pub fn brightness_changed(&mut self, cx: &Ctx, pct: u32) {
+        let v = (pct.min(100) as f32) / 100.0;
+        let known = self.sys.brightness;
+        self.sys.brightness = Some(v);
+        if known.is_some_and(|k| (k - v).abs() > 0.004) && cx.cfg.menubar.notch_hud && !self.popover.visible {
+            self.notch.show_hud(Hud::Brightness(v));
+        }
+        self.popover.refresh();
+        self.dirty = true;
+    }
+
+    pub fn status_changed(&mut self, cx: &Ctx) {
+        let before = self.status_now();
         self.status.refresh();
+        self.status_news(cx, before);
         self.popover.refresh();
         self.dirty = true;
     }

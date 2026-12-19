@@ -199,6 +199,8 @@ pub struct MenuBarCfg {
     pub input_language: bool,
     /// The notch: what is playing, in the middle of the bar.
     pub notch: bool,
+    /// The notch also shows volume, brightness and battery changes for a moment.
+    pub notch_hud: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -279,7 +281,7 @@ impl Default for DockCfg {
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { enabled: true, height: 28.0, clock_24h: true, tray_icons: true, tray_hidden: Vec::new(), battery_percent: false, system_monitor: false, privacy_dots: true, input_language: true, notch: true }
+        Self { enabled: true, height: 28.0, clock_24h: true, tray_icons: true, tray_hidden: Vec::new(), battery_percent: false, system_monitor: false, privacy_dots: true, input_language: true, notch: true, notch_hud: true }
     }
 }
 

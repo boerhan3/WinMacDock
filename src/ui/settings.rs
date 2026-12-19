@@ -662,7 +662,7 @@ fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D
 
 fn menubar(ui: &mut Ui, f: &mut Form, extra: &Extra) {
     let s = ui.s();
-    let g = f.group(ui, 8, 44.0);
+    let g = f.group(ui, 9, 44.0);
     let mut v = ui.cx.cfg.menubar.enabled;
     if switch_row(ui, &g, 0, "Show the menu bar", &mut v) {
         ui.cx.cfg.menubar.enabled = v;
@@ -702,6 +702,11 @@ fn menubar(ui: &mut Ui, f: &mut Form, extra: &Extra) {
     let mut v = ui.cx.cfg.menubar.notch;
     if switch_row(ui, &g, 7, "Show what is playing in a notch", &mut v) {
         ui.cx.cfg.menubar.notch = v;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::MenuBar));
+    }
+    let mut v = ui.cx.cfg.menubar.notch_hud;
+    if switch_row(ui, &g, 8, "Show volume, brightness and battery in the notch", &mut v) {
+        ui.cx.cfg.menubar.notch_hud = v;
         ui.cx.cmds.push(Cmd::ConfigChanged(Section::MenuBar));
     }
 
