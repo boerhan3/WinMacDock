@@ -1323,7 +1323,9 @@ impl Dock {
             items.push(MenuItem::disabled("No downloads"));
         }
         items.push(MenuItem::sep());
-        items.push(MenuItem::new("Open in File Explorer", Cmd::Launch(dir)));
+        // Says where it opens: our Finder, or File Explorer when that is turned off.
+        let label = if cx.cfg.finder.enabled { "Open in Finder" } else { "Open in File Explorer" };
+        items.push(MenuItem::new(label, Cmd::Launch(dir)));
         let (x, y, anchor) = self.menu_anchor(cx);
         self.label.set(0.0);
         menu.show(cx, items, x, y, anchor, MENU_TAG_DOCK);

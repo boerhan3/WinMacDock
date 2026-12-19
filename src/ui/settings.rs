@@ -290,8 +290,13 @@ impl Settings {
                 }
             }
             aerial::Event::Done(id, done) => {
-                a.busy = None;
                 a.rescan();
+                // A download stopped earlier may end after a newer one began.
+                if a.busy.as_ref().is_none_or(|b| b.id != id) {
+                    self.dirty = self.visible;
+                    return;
+                }
+                a.busy = None;
                 match done {
                     Ok(path) => play_film(cx, &id, path),
                     Err(why) => a.problem = why,
@@ -1023,11 +1028,12 @@ fn animated(ui: &mut Ui, f: &mut Form, a: &mut AerialUi) {
     f.y += 14.0 * s;
     if a.bytes > 0 {
         let films = if a.have.len() == 1 { "1 film".to_string() } else { format!("{} films", a.have.len()) };
-        f.note(ui, &format!("{films} on this PC, {} MB. Removing keeps the one that is playing.", a.bytes >> 20));
+        f.note(ui, &format!("{films} on this PC, {} MB. Removing keeps the film you chose last.", a.bytes >> 20));
         f.y += 2.0 * s;
         if ui.button(rect(f.x, f.y, 200.0 * s, 28.0 * s), "Remove Downloaded Films", false) && a.busy.is_none() {
-            let keep = playing.then(|| ui.cx.cfg.wallpaper.aerial.clone());
-            aerial::remove_films(keep.as_deref());
+            // The chosen film stays, also while it is switched off.
+            let chosen = ui.cx.cfg.wallpaper.aerial.clone();
+            aerial::remove_films((!chosen.is_empty()).then_some(chosen.as_str()));
             a.rescan();
         }
         f.y += 46.0 * s;

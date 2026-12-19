@@ -13,7 +13,7 @@
 //! of it is read.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -111,6 +111,9 @@ pub fn remove_films(keep: Option<&str>) {
 }
 
 fn post(main: isize, ev: Event) {
+    if main == 0 {
+        return;
+    }
     let boxed = Box::into_raw(Box::new(ev));
     unsafe {
         if PostMessageW(Some(HWND(main as *mut _)), WM_APP_AERIAL, WPARAM(0), LPARAM(boxed as isize)).is_err() {
@@ -287,57 +290,91 @@ pub fn download(main: HWND, film: Film, stop: Arc<AtomicBool>) {
     });
 }
 
+const NET: &str = "Could not download the film. Check the internet connection.";
+
+fn size_of(p: &Path) -> u64 {
+    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+}
+
+/// The film on disk, downloading what is missing. A dropped connection is
+/// tried again (from where it stopped) a few times before giving up.
 fn fetch(main: isize, film: &Film, stop: &AtomicBool) -> Result<PathBuf, String> {
-    const NET: &str = "Could not download the film. Check the internet connection.";
     let whole = file(&film.id);
     if whole.exists() {
         return Ok(whole);
     }
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     let part = dir().join(format!("{}.mov.part", film.id));
-    let mut have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     let web = Client::apple().ok_or(NET)?;
-    let mut answer = web.open(&film.url, have).ok_or(NET)?;
+    let mut fails = 0;
+    loop {
+        let before = size_of(&part);
+        match pull(main, &web, film, &part, stop) {
+            Ok(()) => break,
+            Err(Some(why)) => return Err(why),
+            Err(None) => {
+                // Tries without a byte gained count; any progress starts the count again.
+                fails = if size_of(&part) > before { 1 } else { fails + 1 };
+                if fails > 4 {
+                    return Err(NET.into());
+                }
+                for _ in 0..20 {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err(String::new());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+            }
+        }
+    }
+    std::fs::rename(&part, &whole).map_err(|e| e.to_string())?;
+    Ok(whole)
+}
+
+/// One go at the rest of the film. `Err(None)`: the network let us down and
+/// another go may work; `Err(Some(""))`: stopped.
+fn pull(main: isize, web: &Client, film: &Film, part: &Path, stop: &AtomicBool) -> Result<(), Option<String>> {
+    let mut have = size_of(part);
+    let mut answer = web.open(&film.url, have).ok_or(None)?;
     if have > 0 && answer.status != 206 {
         // The server will not go on from there (or the part is no good): start over.
         have = 0;
         if answer.status != 200 {
-            answer = web.open(&film.url, 0).ok_or(NET)?;
+            answer = web.open(&film.url, 0).ok_or(None)?;
         }
     }
     if answer.status != if have > 0 { 206 } else { 200 } || answer.length == 0 {
-        return Err(NET.into());
+        return Err(Some("Apple's server did not send the film.".into()));
     }
     let total = have + answer.length;
     if total > MAX_FILM {
-        return Err("The film is larger than expected.".into());
+        return Err(Some("The film is larger than expected.".into()));
     }
-    let mut out = std::fs::OpenOptions::new().create(true).write(true).append(have > 0).truncate(have == 0).open(&part).map_err(|e| e.to_string())?;
+    let mut out = std::fs::OpenOptions::new().create(true).write(true).append(have > 0).truncate(have == 0).open(part).map_err(|e| Some(e.to_string()))?;
     let mut buf = vec![0u8; 256 << 10];
     let mut told = Instant::now();
     post(main, Event::Progress(film.id.clone(), have, total));
     while have < total {
         if stop.load(Ordering::Relaxed) {
-            return Err(String::new());
+            return Err(Some(String::new()));
         }
-        let got = answer.read(&mut buf).ok_or(NET)?;
+        let got = answer.read(&mut buf).ok_or(None)?;
         if got == 0 {
-            return Err(NET.into());
+            return Err(None);
         }
-        out.write_all(&buf[..got]).map_err(|e| format!("Could not save the film: {e}"))?;
+        out.write_all(&buf[..got]).map_err(|e| Some(format!("Could not save the film: {e}")))?;
         have += got as u64;
         if told.elapsed().as_millis() >= 250 {
             told = Instant::now();
             post(main, Event::Progress(film.id.clone(), have.min(total), total));
         }
     }
-    drop(out);
     if have != total {
-        let _ = std::fs::remove_file(&part);
-        return Err("The downloaded film is not the expected size.".into());
+        drop(out);
+        let _ = std::fs::remove_file(part);
+        return Err(Some("The downloaded film is not the expected size.".into()));
     }
-    std::fs::rename(&part, &whole).map_err(|e| e.to_string())?;
-    Ok(whole)
+    Ok(())
 }
 
 // ----------------------------------------------------------------------- web
@@ -575,6 +612,18 @@ mod tests {
         for bad in ["http://sylvan.apple.com/a", "https://sylvan.apple.com.evil.com/a", "https://sylvan.apple.com/a/../b", "https://sylvan.apple.com/a b", "https://sylvan.apple.com/a?b"] {
             assert_eq!(path_of(bad), None, "{bad}");
         }
+    }
+
+    /// Downloads the film named by WMD_FILM (an id from the kept list), the
+    /// way Settings does. Used to put a film back.
+    #[test]
+    #[ignore]
+    fn download_one_film() {
+        let id = std::env::var("WMD_FILM").expect("WMD_FILM");
+        let list = from_lines(&std::fs::read_to_string(dir().join("films.tsv")).unwrap());
+        let film = list.into_iter().find(|f| f.id == id).expect("the film is in the list");
+        let path = fetch(0, &film, &AtomicBool::new(false)).expect("downloaded");
+        assert!(path.exists());
     }
 
     /// Needs the network: Apple's server passes the certificate check, the
