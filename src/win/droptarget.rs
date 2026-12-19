@@ -84,16 +84,27 @@ impl Target {
     }
 }
 
+/// Our answer, within what the source allows: a link it does not offer
+/// becomes a copy (either way the source keeps its file), or the drop
+/// would be refused.
+fn fit(answer: DROPEFFECT, allowed: DROPEFFECT) -> DROPEFFECT {
+    if answer == DROPEFFECT_LINK && (allowed & DROPEFFECT_LINK).0 == 0 && (allowed & DROPEFFECT_COPY).0 != 0 {
+        DROPEFFECT_COPY
+    } else {
+        answer
+    }
+}
+
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let ok = data.as_ref().is_some_and(has_files);
         set_dragged(if ok { data.as_ref().map(files).unwrap_or_default() } else { Vec::new() });
-        unsafe { *effect = if ok { self.ask(DND_OVER, pack(pt.x, pt.y)) } else { DROPEFFECT_NONE } };
+        unsafe { *effect = if ok { fit(self.ask(DND_OVER, pack(pt.x, pt.y)), *effect) } else { DROPEFFECT_NONE } };
         Ok(())
     }
 
     fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        unsafe { *effect = self.ask(DND_OVER, pack(pt.x, pt.y)) };
+        unsafe { *effect = fit(self.ask(DND_OVER, pack(pt.x, pt.y)), *effect) };
         Ok(())
     }
 
@@ -113,7 +124,7 @@ impl IDropTarget_Impl for Target_Impl {
             let b = Box::into_raw(Box::new(Dropped { x: pt.x, y: pt.y, files }));
             self.ask(DND_DROP, LPARAM(b as isize))
         };
-        unsafe { *effect = result };
+        unsafe { *effect = fit(result, *effect) };
         Ok(())
     }
 }

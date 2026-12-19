@@ -201,6 +201,8 @@ pub struct MenuBarCfg {
     pub notch: bool,
     /// The notch also shows volume, brightness and battery changes for a moment.
     pub notch_hud: bool,
+    /// The notch keeps a shelf of files dragged onto it.
+    pub notch_shelf: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -281,7 +283,7 @@ impl Default for DockCfg {
 
 impl Default for MenuBarCfg {
     fn default() -> Self {
-        Self { enabled: true, height: 28.0, clock_24h: true, tray_icons: true, tray_hidden: Vec::new(), battery_percent: false, system_monitor: false, privacy_dots: true, input_language: true, notch: true, notch_hud: true }
+        Self { enabled: true, height: 28.0, clock_24h: true, tray_icons: true, tray_hidden: Vec::new(), battery_percent: false, system_monitor: false, privacy_dots: true, input_language: true, notch: true, notch_hud: true, notch_shelf: true }
     }
 }
 

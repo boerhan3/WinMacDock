@@ -205,6 +205,8 @@ impl MenuBar {
         let primary = (bars[0].x, bars[0].y, bars[0].w);
         let popover = Popover::new(cx);
         let notch = Notch::new(bars[0].hwnd);
+        // Files dragged over the middle of the bar open the notch's shelf.
+        crate::win::droptarget::register(bars[0].hwnd, bars[0].hwnd);
         let mut bar = Self {
             bars,
             cur: 0,
@@ -250,6 +252,8 @@ impl MenuBar {
 
     pub fn shutdown(&self) {
         trayhost::stop();
+        crate::win::droptarget::unregister(self.bars[0].hwnd);
+        self.notch.shutdown();
         for b in &self.bars {
             appbar::unregister(b.glass.hwnd);
         }
@@ -301,6 +305,40 @@ impl MenuBar {
         self.tray.retain(|t| unsafe { IsWindow(Some(t.owner)).as_bool() });
         self.dirty = true;
         next
+    }
+
+    pub fn notch(&self) -> &Notch {
+        &self.notch
+    }
+
+    pub fn notch_mut(&mut self) -> &mut Notch {
+        &mut self.notch
+    }
+
+    /// Files dragged over a bar: near the middle of the main one they go to
+    /// the notch's shelf (which opens to take them).
+    fn drag_over_bar(&mut self, cx: &Ctx, bi: usize, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        use crate::win::droptarget::{unpack, Dropped, DND_DROP, DND_OVER};
+        use windows::Win32::System::Ole::{DROPEFFECT_LINK, DROPEFFECT_NONE};
+        let b = &self.bars[bi];
+        let near = |sx: i32| bi == 0 && cx.cfg.menubar.notch_shelf && (sx - (b.x + b.w / 2)).abs() <= (170.0 * cx.s) as i32;
+        let effect = match wp.0 {
+            DND_OVER if near(unpack(lp).0) => {
+                self.notch.drag_near();
+                DROPEFFECT_LINK
+            }
+            DND_DROP => {
+                let d = unsafe { Box::from_raw(lp.0 as *mut Dropped) };
+                if near(d.x) {
+                    self.notch.drop_files(d.files);
+                    DROPEFFECT_LINK
+                } else {
+                    DROPEFFECT_NONE
+                }
+            }
+            _ => DROPEFFECT_NONE,
+        };
+        LRESULT(effect.0 as isize)
     }
 
     /// Volume, mute and battery as they are now (to see what changed).
@@ -765,6 +803,9 @@ impl MenuBar {
             return Some(r);
         }
         let bi = self.bars.iter().position(|b| b.hwnd == hwnd)?;
+        if msg == crate::win::droptarget::WM_APP_DND {
+            return Some(self.drag_over_bar(cx, bi, wp, lp));
+        }
         let x = lp_x(lp) as f32;
         if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP) && bi != self.cur {
             // Moved onto another display's bar.

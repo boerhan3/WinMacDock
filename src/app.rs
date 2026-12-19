@@ -423,6 +423,9 @@ unsafe extern "system" fn win_event(_hook: HWINEVENTHOOK, event: u32, hwnd: HWND
 }
 
 pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(r) = crate::ui::notch::early_msg(hwnd, msg, wp, lp) {
+        return r;
+    }
     let app = APP.load(Ordering::Acquire);
     // Messages sent re-entrantly (while we are already inside a handler) take the default path.
     if !app.is_null() && !(*app).busy {

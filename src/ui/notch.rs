@@ -7,23 +7,32 @@
 //! they change and the battery when the charger is plugged in or out (or
 //! the battery runs low). With nothing playing it appears just for that.
 //!
+//! And it keeps a shelf: files dragged onto it (or onto the middle of the
+//! menu bar) stay there, as links to where they are, until dragged out to
+//! wherever they should go, opened, or removed.
+//!
 //! It is a window of its own, owned by the bar. While closed the window is
 //! exactly the notch; it grows to the panel's size only while that is open
 //! or moving, so it never swallows clicks meant for what lies below.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
+use windows::Win32::System::Ole::{DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::app::{self, Ctx};
+use crate::app::{self, Cmd, Ctx};
 use crate::render::anim::{lerp, Spring};
 use crate::render::gfx::Surface;
 use crate::util::{lp_x, lp_y, rect, rgba, WM_MOUSELEAVE};
+use crate::win::droptarget::{self, Dropped, DND_DROP, DND_OVER, WM_APP_DND};
 use crate::win::sysctl::{Art, Job, MediaCmd, MediaInfo};
+use crate::win::{dirlist, fsops, icons};
 
 /// Moves the level bars (and the time line) while something plays.
 const TIMER_BARS: usize = 41;
@@ -35,6 +44,23 @@ const TIMER_LEAVE: usize = 43;
 const TIMER_PEEK: usize = 44;
 /// Ends a volume, brightness or battery note.
 const TIMER_HUD: usize = 45;
+/// Closes the shelf a moment after files were dragged away from it.
+const TIMER_DRAG: usize = 46;
+
+/// Drag a shelf file out (lp: its index). Run outside the app's message
+/// handling, so our own windows (the Dock, Finder) can take the drop.
+pub const WM_NOTCH_DRAG: u32 = WM_APP + 26;
+/// Draws frames while that drag runs its own message loop.
+const TIMER_PUMP: usize = 47;
+/// Looks again for a file dragged out (Finder moves it a moment later).
+const TIMER_PRUNE: usize = 48;
+
+/// The shelf: at most this many files, in rows of this many tiles.
+const SHELF_MAX: usize = 12;
+const SHELF_COLS: usize = 6;
+const TILE_W: f32 = 50.0;
+const TILE_H: f32 = 56.0;
+const ICON: f32 = 32.0;
 
 /// Sizes in logical pixels.
 const CLOSED_W: f32 = 176.0;
@@ -88,6 +114,57 @@ fn volume_glyph(level: f32, muted: bool) -> char {
     }
 }
 
+fn shelf_path() -> PathBuf {
+    crate::util::data_dir().join("shelf.txt")
+}
+
+/// Files dropped on the shelf go first; one already there moves up; the
+/// oldest fall off past `SHELF_MAX`.
+fn shelve(shelf: &mut Vec<String>, files: Vec<String>) {
+    for f in files.into_iter().rev() {
+        shelf.retain(|s| !s.eq_ignore_ascii_case(&f));
+        shelf.insert(0, f);
+    }
+    shelf.truncate(SHELF_MAX);
+}
+
+/// The shelf's parts, from the panel's left edge: the header line with its
+/// Clear button, a tile per file, and the height of it all.
+struct ShelfLayout {
+    clear: D2D_RECT_F,
+    tiles: Vec<D2D_RECT_F>,
+    height: f32,
+}
+
+fn shelf_layout(s: f32, top: f32, n: usize) -> ShelfLayout {
+    let n = n.min(SHELF_MAX);
+    let rows = n.div_ceil(SHELF_COLS).max(1);
+    let inner = (OPEN_W - 24.0) * s;
+    let gap = (inner - SHELF_COLS as f32 * TILE_W * s) / (SHELF_COLS - 1) as f32;
+    let y0 = top + 24.0 * s;
+    let tiles = (0..n).map(|i| rect(12.0 * s + (i % SHELF_COLS) as f32 * (TILE_W * s + gap), y0 + (i / SHELF_COLS) as f32 * (TILE_H + 4.0) * s, TILE_W * s, TILE_H * s)).collect();
+    ShelfLayout { clear: rect((OPEN_W - 12.0 - 46.0) * s, top, 46.0 * s, 22.0 * s), tiles, height: (24.0 + rows as f32 * (TILE_H + 4.0) + 6.0) * s }
+}
+
+/// The icon inside a tile.
+fn tile_icon(tile: &D2D_RECT_F, s: f32) -> D2D_RECT_F {
+    rect(tile.left + (tile.right - tile.left - ICON * s) / 2.0, tile.top + 3.0 * s, ICON * s, ICON * s)
+}
+
+/// The little × that removes a file: its middle and radius.
+fn tile_x(tile: &D2D_RECT_F, s: f32) -> (f32, f32, f32) {
+    let i = tile_icon(tile, s);
+    (i.right, i.top + 1.0 * s, 7.0 * s)
+}
+
+/// Where the shelf starts in the open panel (below the song, if any).
+fn shelf_top(s: f32, media: Option<&MediaInfo>) -> f32 {
+    match media {
+        Some(m) => (if timed(m) { OPEN_H_TIMED } else { OPEN_H } - 4.0) * s,
+        None => 10.0 * s,
+    }
+}
+
 /// How large the window is: just the notch, the wider notch, or the panel.
 #[derive(Clone, Copy, PartialEq)]
 enum Size {
@@ -111,6 +188,17 @@ pub struct Notch {
     /// The note shown (kept while it fades), and 0 → 1 as it shows.
     hud: Option<Hud>,
     hud_k: Spring,
+    /// Files on the shelf (newest first) and their icons.
+    shelf: Vec<String>,
+    shelf_icons: HashMap<String, Option<ID2D1Bitmap>>,
+    /// Files are being dragged over the notch (or towards it).
+    dropping: bool,
+    /// The tile under the pointer, whether on its ×, and whether on Clear.
+    tile_hover: Option<usize>,
+    x_hover: bool,
+    clear_hover: bool,
+    /// Pressed on a tile: where, and which (a move from here drags it out).
+    press: Option<(f32, f32, usize)>,
     tracking: bool,
     /// The playback button under the pointer.
     hover: Option<usize>,
@@ -161,6 +249,9 @@ fn clock(secs: f32) -> String {
 impl Notch {
     pub fn new(owner: HWND) -> Self {
         let hwnd = app::create_window(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, Some(owner));
+        droptarget::register(hwnd, hwnd);
+        let mut shelf: Vec<String> = std::fs::read_to_string(shelf_path()).map(|t| t.lines().filter(|l| !l.trim().is_empty()).map(String::from).collect()).unwrap_or_default();
+        shelf.truncate(SHELF_MAX);
         Self {
             hwnd,
             surf: None,
@@ -172,6 +263,13 @@ impl Notch {
             song: None,
             hud: None,
             hud_k: Spring::new(0.0, 300.0, 30.0),
+            shelf,
+            shelf_icons: HashMap::new(),
+            dropping: false,
+            tile_hover: None,
+            x_hover: false,
+            clear_hover: false,
+            press: None,
             tracking: false,
             hover: None,
             art_src: None,
@@ -195,6 +293,76 @@ impl Notch {
 
     pub fn changed(&mut self) {
         self.dirty = true;
+    }
+
+    pub fn shutdown(&self) {
+        droptarget::unregister(self.hwnd);
+    }
+
+    /// The shelf has something to show (or is taking files).
+    fn shelf_shown(&self, cx: &Ctx) -> bool {
+        cx.cfg.menubar.notch_shelf && (!self.shelf.is_empty() || self.dropping)
+    }
+
+    fn save_shelf(&self) {
+        let _ = std::fs::write(shelf_path(), self.shelf.join("\n"));
+    }
+
+    /// Files moved or deleted since they were shelved go.
+    fn prune(&mut self) {
+        let n = self.shelf.len();
+        self.shelf.retain(|f| Path::new(f).exists());
+        if self.shelf.len() != n {
+            self.save_shelf();
+            self.tile_hover = None;
+            self.dirty = true;
+        }
+    }
+
+    /// The file to drag out of the shelf.
+    pub fn shelf_item(&self, i: usize) -> Option<String> {
+        self.shelf.get(i).cloned()
+    }
+
+    /// A file dragged out of the shelf has gone where it was dropped: if it
+    /// moved (or is gone), the shelf no longer points at it.
+    pub fn dragged_out(&mut self, path: &str, effect: windows::Win32::System::Ole::DROPEFFECT) {
+        if effect == DROPEFFECT_MOVE || !Path::new(path).exists() {
+            self.shelf.retain(|f| f != path);
+            self.save_shelf();
+        }
+        self.tile_hover = None;
+        self.dirty = true;
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_LEAVE, 400, None);
+            SetTimer(Some(self.hwnd), TIMER_PRUNE, 1500, None);
+        }
+    }
+
+    /// Files are being dragged towards the notch (over the middle of the bar):
+    /// open the shelf for them.
+    pub fn drag_near(&mut self) {
+        if !self.bar_shown {
+            return;
+        }
+        self.dropping = true;
+        self.set_open(true);
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_DRAG, 600, None);
+        }
+    }
+
+    /// Files dropped on the shelf (or on the middle of the bar).
+    pub fn drop_files(&mut self, files: Vec<String>) {
+        shelve(&mut self.shelf, files);
+        self.save_shelf();
+        self.dropping = false;
+        self.dirty = true;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_DRAG);
+            // No mouse moves come during a drag: close unless the pointer stays.
+            SetTimer(Some(self.hwnd), TIMER_LEAVE, 1500, None);
+        }
     }
 
     /// Show a note for a moment (not while the panel is open: it is in use).
@@ -274,8 +442,11 @@ impl Notch {
             // The panel says more than the look at the title (or a note) did.
             self.peek.set(0.0);
             self.hud_k.set(0.0);
+            self.prune();
         } else {
             self.hover = None;
+            self.tile_hover = None;
+            self.press = None;
         }
     }
 
@@ -299,7 +470,8 @@ impl Notch {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_LEAVE);
                 }
-                if !self.want_open && media.is_some() {
+                let can_open = media.is_some() || self.shelf_shown(cx);
+                if !self.want_open && can_open {
                     // On the notch itself, which sits in the middle of a window
                     // that may still be large while it closes.
                     let body = match self.size {
@@ -313,11 +485,33 @@ impl Notch {
                             SetTimer(Some(hwnd), TIMER_HOVER, 140, None);
                         }
                     }
-                } else {
-                    let hover = buttons(s, has_time).iter().position(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom);
+                } else if self.want_open {
+                    let hover = if media.is_some() { buttons(s, has_time).iter().position(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom) } else { None };
                     if hover != self.hover {
                         self.hover = hover;
                         self.dirty = true;
+                    }
+                    // The shelf: which tile, its ×, the Clear button.
+                    let inside = |r: &D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+                    let lay = shelf_layout(s, shelf_top(s, media.as_ref()), self.shelf.len());
+                    let tile = if self.shelf_shown(cx) { lay.tiles.iter().position(inside) } else { None };
+                    let on_x = tile.is_some_and(|i| {
+                        let (bx, by, r) = tile_x(&lay.tiles[i], s);
+                        (x - bx).hypot(y - by) <= r + 2.0 * s
+                    });
+                    let on_clear = !self.shelf.is_empty() && inside(&lay.clear);
+                    if (tile, on_x, on_clear) != (self.tile_hover, self.x_hover, self.clear_hover) {
+                        (self.tile_hover, self.x_hover, self.clear_hover) = (tile, on_x, on_clear);
+                        self.dirty = true;
+                    }
+                    // Pressed on a file and moved: drag it out to wherever it should go.
+                    if let Some((px, py, i)) = self.press {
+                        if wp.0 & 1 != 0 && (x - px).hypot(y - py) > 6.0 * s {
+                            self.press = None;
+                            unsafe {
+                                let _ = PostMessageW(Some(hwnd), WM_NOTCH_DRAG, WPARAM(0), LPARAM(i as isize));
+                            }
+                        }
                     }
                 }
                 Some(LRESULT(0))
@@ -356,6 +550,63 @@ impl Notch {
                 self.dirty = true;
                 Some(LRESULT(0))
             }
+            WM_TIMER if wp.0 == TIMER_PRUNE => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_PRUNE);
+                }
+                self.prune();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == TIMER_DRAG => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_DRAG);
+                }
+                self.dropping = false;
+                if !self.tracking {
+                    self.set_open(false);
+                }
+                self.dirty = true;
+                Some(LRESULT(0))
+            }
+            WM_APP_DND => {
+                // Files dragged over the notch: they go on the shelf (as links: nothing moves).
+                if !cx.cfg.menubar.notch_shelf {
+                    return Some(LRESULT(DROPEFFECT_NONE.0 as isize));
+                }
+                let effect = match wp.0 {
+                    DND_OVER => {
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_DRAG);
+                            let _ = KillTimer(Some(hwnd), TIMER_LEAVE);
+                        }
+                        if !self.dropping || !self.want_open {
+                            self.dropping = true;
+                            self.set_open(true);
+                        }
+                        DROPEFFECT_LINK
+                    }
+                    DND_DROP => {
+                        let d = unsafe { Box::from_raw(lp.0 as *mut Dropped) };
+                        self.drop_files(d.files);
+                        DROPEFFECT_LINK
+                    }
+                    _ => {
+                        unsafe {
+                            SetTimer(Some(hwnd), TIMER_DRAG, 500, None);
+                        }
+                        DROPEFFECT_NONE
+                    }
+                };
+                Some(LRESULT(effect.0 as isize))
+            }
+            WM_LBUTTONDOWN => {
+                if self.want_open {
+                    if let Some(i) = self.tile_hover.filter(|_| !self.x_hover) {
+                        self.press = Some((x, y, i));
+                    }
+                }
+                Some(LRESULT(0))
+            }
             WM_TIMER if wp.0 == TIMER_HUD => {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_HUD);
@@ -371,11 +622,28 @@ impl Notch {
             }
             WM_LBUTTONUP => {
                 let (t0, t1, ty) = track(s);
+                let pressed = self.press.take();
                 if !self.want_open {
-                    // A tap (touch has no hover) opens it too; with nothing playing there is nothing to open.
-                    if media.is_some() {
+                    // A tap (touch has no hover) opens it too; with nothing there, there is nothing to open.
+                    if media.is_some() || self.shelf_shown(cx) {
                         self.set_open(true);
                     }
+                } else if self.clear_hover {
+                    self.shelf.clear();
+                    self.save_shelf();
+                    self.clear_hover = false;
+                    self.dirty = true;
+                } else if let Some(i) = self.tile_hover.filter(|&i| i < self.shelf.len()) {
+                    if self.x_hover {
+                        self.shelf.remove(i);
+                        self.save_shelf();
+                        self.tile_hover = None;
+                    } else if pressed.is_some_and(|p| p.2 == i) {
+                        // A click opens the file (a folder opens in Finder).
+                        cx.cmds.push(Cmd::Launch(self.shelf[i].clone()));
+                        self.set_open(false);
+                    }
+                    self.dirty = true;
                 } else if let Some(i) = self.hover {
                     let cmd = [MediaCmd::Previous, MediaCmd::PlayPause, MediaCmd::Next][i];
                     cx.sys.send(Job::Media2(cmd));
@@ -407,14 +675,17 @@ impl Notch {
             self.hud = None;
         }
         let hud = self.hud.filter(|_| self.bar_shown);
-        if m.is_none() && hud.is_none() {
+        let shelf_vis = self.bar_shown && self.shelf_shown(cx);
+        if m.is_none() && hud.is_none() && !shelf_vis {
             self.hide();
             return;
         }
         if m.is_none() {
-            // Only a note: nothing to open, no song to remember.
-            self.want_open = false;
+            // No song to remember; with only a note there is nothing to open either.
             self.song = None;
+            if !shelf_vis {
+                self.want_open = false;
+            }
         }
         let s = cx.s;
 
@@ -444,7 +715,13 @@ impl Notch {
         let pk = self.peek.v.clamp(0.0, 1.0);
         let hk = if hud.is_some() { self.hud_k.v.clamp(0.0, 1.0) } else { 0.0 };
         let has_time = m.is_some_and(timed);
-        let open_h = if has_time { OPEN_H_TIMED } else { OPEN_H } * s;
+        let media_h = m.map_or(0.0, |m| if timed(m) { OPEN_H_TIMED } else { OPEN_H } * s);
+        let s_top = shelf_top(s, m);
+        let lay = shelf_vis.then(|| shelf_layout(s, s_top, self.shelf.len()));
+        let open_h = match &lay {
+            Some(l) => s_top + l.height,
+            None => media_h,
+        };
 
         // The window: as large as the state needs, never larger.
         let (mid_x, top, bar_h) = self.anchor;
@@ -453,7 +730,7 @@ impl Notch {
         let (bw_, bh_) = match size {
             Size::Closed => (CLOSED_W * s, bar_h as f32),
             Size::Peek => (PEEK_W * s, bar_h as f32),
-            Size::Open => (OPEN_W * s, OPEN_H_TIMED * s),
+            Size::Open => (OPEN_W * s, open_h.max(bar_h as f32)),
         };
         let (ww, wh) = ((bw_ + ear * 2.0).ceil() as i32, bh_.ceil() as i32);
         if size != self.size || !self.shown || self.surf.as_ref().is_none_or(|f| f.w != ww as u32 || f.h != wh as u32) {
@@ -473,6 +750,16 @@ impl Notch {
             self.art = art.and_then(|a| cx.gfx.create_bitmap(a.side, a.side, &a.pixels));
         }
         self.tick_bars(m.is_some_and(|m| m.playing));
+        // Icons for the shelf's files (each looked up once).
+        self.shelf_icons.retain(|k, _| self.shelf.contains(k));
+        if shelf_vis {
+            let px = (ICON * s) as i32;
+            for f in &self.shelf {
+                if !self.shelf_icons.contains_key(f) {
+                    self.shelf_icons.insert(f.clone(), icons::load(&cx.gfx, f, px));
+                }
+            }
+        }
 
         let Some(surf) = &self.surf else { return };
         let (ww, wh) = (ww as f32, wh as f32);
@@ -482,7 +769,7 @@ impl Notch {
         let radius = lerp(10.0 * s, 24.0 * s, t);
         let x0 = (ww - w) / 2.0;
         // With nothing playing the notch is there only for the note: it fades with it.
-        let black = rgba(0.0, 0.0, 0.0, if m.is_some() { 1.0 } else { hk });
+        let black = rgba(0.0, 0.0, 0.0, if m.is_some() || shelf_vis { 1.0 } else { hk });
         let white = |a: f32| rgba(1.0, 1.0, 1.0, a);
         let tint = art.map_or([1.0; 3], |a| a.tint);
         let accent = |a: f32| rgba(tint[0], tint[1], tint[2], a);
@@ -581,6 +868,23 @@ impl Notch {
             }
         }
 
+        if m.is_none() && !self.shelf.is_empty() && shelf_vis {
+            // Closed with nothing playing: what is on the shelf.
+            let a = (1.0 - t * 2.5).clamp(0.0, 1.0) * (1.0 - hk * 2.0).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let bh = bar_h as f32;
+                let n = self.shelf.len();
+                cx.gfx.glyph('\u{E7B8}', 12.0 * s, rect(x0 + 10.0 * s, 0.0, 22.0 * s, bh), white(0.9 * a));
+                let label = if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+                cx.gfx.text(&label, 11.5 * s, 500, rect(x0 + 36.0 * s, 0.0, w - 48.0 * s, bh), -1, white(0.85 * a));
+            }
+        }
+        if let Some(l) = &lay {
+            let op = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
+            if op > 0.0 {
+                self.draw_shelf(cx, l, x0, w, s_top, op);
+            }
+        }
         if let Some(h) = hud {
             // The note fades in once the notch has widened, and out first.
             let a = ((hk - 0.35) / 0.65).clamp(0.0, 1.0) * (1.0 - t * 10.0).clamp(0.0, 1.0);
@@ -601,6 +905,48 @@ impl Notch {
 }
 
 impl Notch {
+    /// The shelf in the open panel: a header with Clear, then a tile per file
+    /// (or, while empty, where to drop).
+    fn draw_shelf(&self, cx: &mut Ctx, l: &ShelfLayout, x0: f32, w: f32, top: f32, op: f32) {
+        let s = cx.s;
+        let white = |k: f32| rgba(1.0, 1.0, 1.0, k * op);
+        cx.gfx.text("Shelf", 11.0 * s, 600, rect(x0 + 14.0 * s, top, 120.0 * s, 22.0 * s), -1, white(0.5));
+        if !self.shelf.is_empty() {
+            let c = l.clear;
+            cx.gfx.text("Clear", 11.0 * s, 500, rect(x0 + c.left, c.top, c.right - c.left, c.bottom - c.top), 1, white(if self.clear_hover { 0.95 } else { 0.55 }));
+        }
+        let strip = rect(x0 + 8.0 * s, top + 22.0 * s, w - 16.0 * s, l.height - 26.0 * s);
+        if self.dropping {
+            cx.gfx.fill_rrect(strip, 12.0 * s, white(0.08));
+            cx.gfx.stroke_rrect(strip, 12.0 * s, 1.5 * s, white(0.45));
+        }
+        if self.shelf.is_empty() {
+            let text = if self.dropping { "Drop to keep them here" } else { "Drag files here to keep them close" };
+            cx.gfx.text(text, 12.0 * s, 500, strip, 0, white(0.7));
+            return;
+        }
+        for (i, tile) in l.tiles.iter().enumerate() {
+            let Some(path) = self.shelf.get(i) else { break };
+            let r = rect(x0 + tile.left, tile.top, tile.right - tile.left, tile.bottom - tile.top);
+            let hover = self.tile_hover == Some(i);
+            if hover {
+                cx.gfx.fill_rrect(rect(r.left - 2.0 * s, r.top - 1.0 * s, r.right - r.left + 4.0 * s, r.bottom - r.top + 2.0 * s), 8.0 * s, white(0.12));
+            }
+            let ir = tile_icon(&r, s);
+            match self.shelf_icons.get(path).and_then(|b| b.as_ref()) {
+                Some(bmp) => cx.gfx.bitmap(bmp, ir, op),
+                None => cx.gfx.glyph('\u{E8A5}', 20.0 * s, ir, white(0.8)),
+            }
+            let name = dirlist::leaf(path);
+            cx.gfx.text(&name, 10.0 * s, 400, rect(r.left - 3.0 * s, ir.bottom + 2.0 * s, r.right - r.left + 6.0 * s, 16.0 * s), 0, white(0.85));
+            if hover {
+                let (bx, by, rad) = tile_x(&r, s);
+                cx.gfx.fill_circle(bx, by, rad, if self.x_hover { rgba(0.9, 0.3, 0.28, op) } else { rgba(0.32, 0.32, 0.34, op) });
+                cx.gfx.glyph('\u{E711}', 7.0 * s, rect(bx - rad, by - rad, rad * 2.0, rad * 2.0), white(1.0));
+            }
+        }
+    }
+
     /// A note across the closed notch: an icon on the left, then a level bar
     /// (volume, brightness) or what the battery is doing and its percent.
     fn draw_hud(&self, cx: &mut Ctx, h: Hud, x0: f32, w: f32, bh: f32, a: f32) {
@@ -650,6 +996,34 @@ impl Notch {
     }
 }
 
+/// The notch's own messages that must run outside the app's handling: a
+/// file dragged out of the shelf (the drag has a message loop of its own).
+pub fn early_msg(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    match msg {
+        WM_NOTCH_DRAG => {
+            let i = lp.0 as usize;
+            let path = app::with_app(|a| a.menubar.as_ref().filter(|m| m.notch().hwnd == hwnd).and_then(|m| m.notch().shelf_item(i))).flatten()?;
+            let effect = unsafe {
+                SetTimer(Some(hwnd), TIMER_PUMP, 16, None);
+                let e = fsops::drag(hwnd, std::slice::from_ref(&path));
+                let _ = KillTimer(Some(hwnd), TIMER_PUMP);
+                e
+            };
+            app::with_app(|a| {
+                if let Some(m) = a.menubar.as_mut() {
+                    m.notch_mut().dragged_out(&path, effect);
+                }
+            });
+            Some(LRESULT(0))
+        }
+        WM_TIMER if wp.0 == TIMER_PUMP => {
+            app::pump_frame();
+            Some(LRESULT(0))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,6 +1046,32 @@ mod tests {
         }
         let (t0, t1, ty) = track(1.0);
         assert!(t0 > 0.0 && t1 < OPEN_W && ty + 10.0 < buttons(1.0, true)[0].top + 4.0);
+    }
+
+    #[test]
+    fn the_shelf_keeps_the_newest_once() {
+        let mut shelf = vec!["C:\\a.txt".to_string(), "C:\\b.txt".to_string()];
+        shelve(&mut shelf, vec!["C:\\c.txt".into(), "c:\\A.TXT".into()]);
+        assert_eq!(shelf, ["C:\\c.txt", "c:\\A.TXT", "C:\\b.txt"]);
+        shelve(&mut shelf, (0..20).map(|i| format!("C:\\f{i}")).collect());
+        assert_eq!(shelf.len(), SHELF_MAX);
+        assert_eq!(shelf[0], "C:\\f0");
+    }
+
+    #[test]
+    fn the_shelf_fits_the_panel() {
+        for n in [0, 1, 6, 7, 12, 30] {
+            let l = shelf_layout(1.0, 132.0, n);
+            assert_eq!(l.tiles.len(), n.min(SHELF_MAX));
+            for t in &l.tiles {
+                assert!(t.left >= 8.0 && t.right <= OPEN_W - 8.0 && t.bottom <= 132.0 + l.height);
+                let (bx, _, r) = tile_x(t, 1.0);
+                assert!(bx + r <= OPEN_W);
+            }
+            assert!(l.clear.right <= OPEN_W && l.clear.left > 100.0);
+        }
+        // Two rows are taller than one.
+        assert!(shelf_layout(1.0, 0.0, 7).height > shelf_layout(1.0, 0.0, 6).height);
     }
 
     #[test]
