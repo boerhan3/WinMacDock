@@ -68,7 +68,7 @@ Uninstall from **Settings → Apps → Installed apps → WinMacDock**. Uninstal
 - **Power menu** (menu-bar logo): Sleep, Hibernate (when enabled on the PC), Restart…, Shut Down…, Lock Screen and Log Out…; the last three ask first.
 - **Wallpaper gallery**: 24 pictures to choose from in Settings, or all of them in turn every 1 minute to 1 hour. Windows shows and changes the pictures itself, so this costs nothing and keeps working when WinMacDock is closed. Choosing a picture replaces any slideshow set in Windows Settings.
 - **Animated wallpaper**: Apple's aerial films (landscapes, cities, underwater, space; 139 of them) played behind the desktop icons. A film is downloaded when you choose it (about 50 MB to 1 GB) and played from disk. It pauses when the desktop is covered, the screen is locked or (optionally) the PC runs on battery.
-- **Several displays**: every display gets the menu bar and wallpaper; the Dock follows the pointer to the display you use.
+- **Several displays**: every display gets the menu bar, the wallpaper and its own Dock (or, if you prefer, one Dock that follows the pointer to the display you use).
 
 ## Starting with Windows
 
@@ -121,7 +121,7 @@ The Dock and Launchpad animate at 60 fps on that machine.
 - WinMacDock cannot show other apps' own menus (File / Edit / View) in the menu bar, because Windows does not expose them.
 - Apps that do not report their title-bar buttons to Windows keep their own buttons (except Office and apps built like Docker Desktop).
 - When a window minimizes by itself (Win+Down, its own button), the genie uses a picture taken in the background up to a few seconds earlier.
-- With several displays, every display gets the menu bar and live wallpaper. The Dock sits on one display and moves to another when you push the pointer against that display's bottom edge (like macOS). Launchpad and Spotlight open on the main display. A secondary display with a different scale uses the main display's scale.
+- With several displays, every display gets the menu bar and live wallpaper. Each display has its own Dock with the same apps; a window minimizes into the Dock of its own display. With Settings → Dock → "Show the Dock on every display" off, there is one Dock instead, which moves to another display when you push the pointer against that display's edge (like macOS). Launchpad and Spotlight open on the main display. A secondary display with a different scale uses the main display's scale.
 - Another program that also hosts tray icons can hold that role first, for example another dock app. In that case WinMacDock leaves it alone and shows no tray icons.
 - Finder is deliberately small: search looks only in the folder on show, there are no picture thumbnails or column view, and a folder's size is not added up. Network places and phones are reached through File Explorer.
 - WinMacDock uses no Apple artwork. App icons come from Windows.

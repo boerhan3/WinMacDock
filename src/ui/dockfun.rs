@@ -83,6 +83,12 @@ impl Fun {
         }
     }
 
+    /// For a Dock on another display: the music bars, but one cat is enough.
+    pub fn without_mascot(mut self) -> Self {
+        self.mascot = false;
+        self
+    }
+
     pub fn enabled(&self) -> bool {
         self.mascot || self.bars
     }

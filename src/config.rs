@@ -176,6 +176,8 @@ pub struct DockCfg {
     pub mascot: bool,
     /// Bars on the Dock that move with the sound being played.
     pub music_bars: bool,
+    /// A Dock on every display (otherwise one that moves between them).
+    pub all_displays: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -277,6 +279,7 @@ impl Default for DockCfg {
             longitude: 0.0,
             mascot: false,
             music_bars: false,
+            all_displays: true,
         }
     }
 }

@@ -532,7 +532,7 @@ fn general(ui: &mut Ui, f: &mut Form) {
 
 fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D1Bitmap>>, names: &mut HashMap<String, String>, pending: &mut Option<Section>) {
     let s = ui.s();
-    let g = f.group(ui, 5, 48.0);
+    let g = f.group(ui, 6, 48.0);
     let cy = row_label(ui, &g, 0, 48.0, "Size");
     let sr = rect(g.right - 234.0 * s, cy - 10.0 * s, 220.0 * s, 20.0 * s);
     let size_t = (ui.cx.cfg.dock.icon_size - 32.0) / 48.0;
@@ -567,6 +567,14 @@ fn dock(ui: &mut Ui, f: &mut Form, icons_cache: &mut HashMap<String, Option<ID2D
         ui.cx.cfg.dock.smart_hide = !smart;
         ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
     }
+    let cy = row_label(ui, &g, 5, 48.0, "Show the Dock on every display");
+    let all = ui.cx.cfg.dock.all_displays;
+    if ui.switch(g.right - 52.0 * s, cy - 11.0 * s, all) {
+        ui.cx.cfg.dock.all_displays = !all;
+        ui.cx.cmds.push(Cmd::ConfigChanged(Section::Dock));
+    }
+    f.note(ui, "With it off there is one Dock, which moves to the display you push the pointer against.");
+    f.y += 14.0 * s;
 
     let g = f.group(ui, 1, 44.0);
     let mut v = ui.cx.cfg.dock.downloads;

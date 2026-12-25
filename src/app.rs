@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::config::{self, Config, Section};
 use crate::render::anim;
 use crate::render::gfx::Gfx;
-use crate::ui::dock::Dock;
+use crate::ui::dock::Docks;
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menu::{Anchor, Menu, MenuItem};
 use crate::ui::menubar::MenuBar;
@@ -178,7 +178,7 @@ impl Ctx {
 
 pub struct App {
     pub cx: Ctx,
-    pub dock: Dock,
+    pub dock: Docks,
     pub menu: Menu,
     pub menubar: Option<MenuBar>,
     pub launchpad: Launchpad,
@@ -297,7 +297,7 @@ pub fn run(opts: RunOptions) -> Result<()> {
         cx.request_apps();
         cx.tracker.refresh();
         let menu = Menu::new(&cx);
-        let dock = Dock::new(&mut cx)?;
+        let dock = Docks::new(&mut cx)?;
         let menubar = if cx.cfg.menubar.enabled { Some(MenuBar::new(&mut cx)?) } else { None };
         let wallpaper = Wallpaper::new(&cx);
         let traffic = if cx.cfg.traffic_lights.enabled { Traffic::new(&cx).ok() } else { None };
@@ -554,13 +554,7 @@ impl App {
         // Only the display with the fullscreen app loses its bar / Dock.
         let fs = if self.launchpad.visible { None } else { fullscreen_monitor(&self.cx) };
         self.fullscreen = fs;
-        let show = fs.is_none_or(|m| m != self.dock.monitor());
-        self.dock.set_visible(show);
-        self.dock.check_covered(&self.cx);
-        if show {
-            // Other always-on-top windows may have been raised over the Dock.
-            self.dock.raise();
-        }
+        self.dock.update_visibility(&self.cx, fs);
         if let Some(bar) = &mut self.menubar {
             bar.set_visible(fs);
         }
@@ -648,7 +642,7 @@ impl App {
         if all || sec == Section::Dock {
             self.menu.close(&self.cx);
             self.dock.shutdown();
-            match Dock::new(&mut self.cx) {
+            match Docks::new(&mut self.cx) {
                 Ok(d) => self.dock = d,
                 Err(e) => util::log(&format!("dock: {e}")),
             }
@@ -1043,10 +1037,8 @@ impl App {
             }
             WM_APP_MINSTART => {
                 let hwnd = HWND(wp.0 as *mut _);
-                let dest = self.cx.tracker.wins.iter().find(|w| w.hwnd == hwnd).and_then(|w| self.dock.icon_center(&self.cx, &w.key));
-                if dest.is_some() {
-                    self.dock.peek();
-                }
+                let key = self.cx.tracker.wins.iter().find(|w| w.hwnd == hwnd).map(|w| w.key.clone());
+                let dest = key.and_then(|k| self.dock.genie_target(&self.cx, hwnd, &k));
                 self.minfx.minimized(&self.cx, hwnd, dest);
             }
             WM_APP_TRAFFIC => {
@@ -1171,20 +1163,16 @@ impl App {
                 }
             }
             Cmd::Minimize(hwnd) => {
-                let dest = self.cx.tracker.wins.iter().find(|w| w.hwnd == hwnd).and_then(|w| self.dock.icon_center(&self.cx, &w.key));
-                if dest.is_some() {
-                    self.dock.peek();
-                }
+                let key = self.cx.tracker.wins.iter().find(|w| w.hwnd == hwnd).map(|w| w.key.clone());
+                let dest = key.and_then(|k| self.dock.genie_target(&self.cx, hwnd, &k));
                 self.minfx.minimize(&self.cx, hwnd, dest);
             }
             Cmd::MinimizeAll(front, wins) => {
                 for &h in wins.iter().filter(|&&h| h != front) {
                     self.minfx.minimize_quietly(h);
                 }
-                let dest = self.cx.tracker.wins.iter().find(|w| w.hwnd == front).and_then(|w| self.dock.icon_center(&self.cx, &w.key));
-                if dest.is_some() {
-                    self.dock.peek();
-                }
+                let key = self.cx.tracker.wins.iter().find(|w| w.hwnd == front).map(|w| w.key.clone());
+                let dest = key.and_then(|k| self.dock.genie_target(&self.cx, front, &k));
                 self.minfx.minimize(&self.cx, front, dest);
             }
             Cmd::Activate(hwnd) => tracker::activate(hwnd),

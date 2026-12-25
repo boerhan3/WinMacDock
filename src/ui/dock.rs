@@ -169,6 +169,9 @@ pub struct Dock {
     thick: i32,
     /// Invisible strips along the Dock's edge of the other displays.
     edges: Vec<(HWND, RECT)>,
+    /// The Dock moves to the display the pointer pushes against (one Dock
+    /// for all displays); off when every display has its own.
+    follow: bool,
     shown: bool,
     /// The file manager's window is open (its tile shows the dot).
     finder_open: bool,
@@ -231,13 +234,14 @@ fn dock_tint(dark: bool) -> u32 {
 }
 
 impl Dock {
-    pub fn new(cx: &mut Ctx) -> windows::core::Result<Self> {
+    /// A Dock on display `mon`; with `follow` it moves to whichever display
+    /// the pointer pushes against. `primary`: the one with the cat.
+    pub fn on(cx: &mut Ctx, mon: RECT, follow: bool, primary: bool) -> windows::core::Result<Self> {
         let m = metrics(cx);
         let side = Side::of(cx);
         // Room for the name label: above a Dock at the bottom, beside one at a side.
         let room = if side == Side::Bottom { 44.0 } else { 250.0 };
         let thick = (m.margin + m.panel_h + m.extra + room * cx.s).ceil() as i32;
-        let mon = crate::win::monitors::list()[0];
         let (win_x, win_y, win_w, win_h) = place(side, mon, thick);
         let glass = Glass::new(dock_tint(cx.dark));
         let hwnd = app::create_window(
@@ -270,6 +274,7 @@ impl Dock {
             win_y,
             thick,
             edges: Vec::new(),
+            follow,
             shown: false,
             finder_open: false,
             autohide: cx.cfg.dock.autohide,
@@ -285,7 +290,7 @@ impl Dock {
             weather_at: None,
             trash_full: false,
             reserved_at: None,
-            fun: crate::ui::dockfun::Fun::new(cx),
+            fun: if primary { crate::ui::dockfun::Fun::new(cx) } else { crate::ui::dockfun::Fun::new(cx).without_mascot() },
             fun_ms: crate::ui::dockfun::TICK_MS,
         };
         if dock.fun.enabled() {
@@ -478,6 +483,9 @@ impl Dock {
         unsafe {
             for (h, _) in self.edges.drain(..) {
                 let _ = DestroyWindow(h);
+            }
+            if !self.follow {
+                return;
             }
             let all = crate::win::monitors::list();
             for &m in &all {
@@ -948,7 +956,9 @@ impl Dock {
                 self.move_to(cx, mon);
                 self.enter(self.along(pt.x, pt.y));
             }
-            return Some(LRESULT(0));
+            // Everything else (hit testing above all) goes the default way, or
+            // Windows would never send the pointer's moves here.
+            return (msg == WM_MOUSEMOVE).then_some(LRESULT(0));
         }
         let on_handle = self.handle.as_ref().is_some_and(|h| h.0 == hwnd);
         if on_handle || hwnd == self.glass.hwnd || hwnd == self.hwnd {
@@ -1211,6 +1221,10 @@ impl Dock {
             self.hide_at = Some(Instant::now() + std::time::Duration::from_millis(700));
         }
         self.dirty = true;
+    }
+
+    fn pinned_now(cx: &Ctx) -> Vec<String> {
+        cx.cfg.dock.pinned.clone()
     }
 
     /// The running app under the pointer, if any.
@@ -1785,4 +1799,153 @@ fn open_with(launch: &str, files: &[String]) {
     }
     let args = files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ");
     crate::util::shell_open_args(launch, &args);
+}
+
+/// The Docks: one on every display, or (when set so, or with one display)
+/// a single Dock that moves to the display the pointer pushes against.
+pub struct Docks {
+    list: Vec<Dock>,
+    /// The Dock whose menu is open (it stays shown while it is).
+    menu_owner: usize,
+}
+
+impl Docks {
+    pub fn new(cx: &mut Ctx) -> windows::core::Result<Self> {
+        let mons = crate::win::monitors::list();
+        let mut list = Vec::new();
+        if cx.cfg.dock.all_displays && mons.len() > 1 {
+            for (i, &m) in mons.iter().enumerate() {
+                match Dock::on(cx, m, false, i == 0) {
+                    Ok(d) => list.push(d),
+                    // The main display's Dock must be there; another one may fail alone.
+                    Err(e) if i == 0 => return Err(e),
+                    Err(e) => crate::util::log(&format!("dock on display {i}: {e}")),
+                }
+            }
+        } else {
+            list.push(Dock::on(cx, mons[0], true, true)?);
+        }
+        Ok(Self { list, menu_owner: 0 })
+    }
+
+    pub fn shutdown(&mut self) {
+        self.list.iter_mut().for_each(Dock::shutdown);
+    }
+
+    pub fn set_touch(&mut self, cx: &Ctx) {
+        self.list.iter_mut().for_each(|d| d.set_touch(cx));
+    }
+
+    /// Make sure every Dock that does not hide still has its space.
+    pub fn ensure_reserved(&mut self, cx: &Ctx) -> bool {
+        self.list.iter_mut().fold(false, |any, d| d.ensure_reserved(cx) | any)
+    }
+
+    pub fn raise(&self) {
+        self.list.iter().for_each(Dock::raise);
+    }
+
+    pub fn set_finder_open(&mut self, open: bool) {
+        self.list.iter_mut().for_each(|d| d.set_finder_open(open));
+    }
+
+    pub fn rebuild(&mut self, cx: &mut Ctx) {
+        self.list.iter_mut().for_each(|d| d.rebuild(cx));
+    }
+
+    pub fn sync(&mut self, cx: &mut Ctx, animate: bool) {
+        self.list.iter_mut().for_each(|d| d.sync(cx, animate));
+    }
+
+    pub fn set_pinned(&mut self, cx: &mut Ctx, launch: &str, pinned: bool) {
+        self.list.iter_mut().for_each(|d| d.set_pinned(cx, launch, pinned));
+    }
+
+    pub fn theme_changed(&mut self, cx: &Ctx) {
+        self.list.iter_mut().for_each(|d| d.theme_changed(cx));
+    }
+
+    pub fn check_covered(&mut self, cx: &Ctx) {
+        self.list.iter_mut().for_each(|d| d.check_covered(cx));
+    }
+
+    pub fn tick_clock(&mut self, cx: &Ctx) {
+        self.list.iter_mut().for_each(|d| d.tick_clock(cx));
+    }
+
+    pub fn trash_check(&mut self, cx: &Ctx) {
+        self.list.iter_mut().for_each(|d| d.trash_check(cx));
+    }
+
+    pub fn weather_changed(&mut self) {
+        self.list.iter_mut().for_each(Dock::weather_changed);
+    }
+
+    /// Hide the Dock of the display a fullscreen app is on (if any); show the others.
+    pub fn update_visibility(&mut self, cx: &Ctx, fullscreen: Option<RECT>) {
+        for d in &mut self.list {
+            let show = fullscreen.is_none_or(|m| m != d.monitor());
+            d.set_visible(show);
+            d.check_covered(cx);
+            if show {
+                // Other always-on-top windows may have been raised over the Dock.
+                d.raise();
+            }
+        }
+    }
+
+    /// Where a window minimizes to: its app's icon in the Dock of its own
+    /// display (shown for a moment if it hides).
+    pub fn genie_target(&mut self, cx: &Ctx, hwnd: HWND, key: &AppKey) -> Option<(i32, i32)> {
+        let mon = crate::win::monitors::of_window(hwnd);
+        let i = self.list.iter().position(|d| d.monitor() == mon).unwrap_or(0);
+        let d = self.list.get_mut(i)?;
+        let dest = d.icon_center(cx, key);
+        if dest.is_some() {
+            d.peek();
+        }
+        dest
+    }
+
+    pub fn set_held(&mut self, cx: &Ctx, on: bool) {
+        let owner = self.menu_owner;
+        for (i, d) in self.list.iter_mut().enumerate() {
+            d.set_held(cx, on && i == owner);
+        }
+    }
+
+    pub fn hovered_app(&self) -> Option<(AppKey, (i32, i32, Side))> {
+        self.list.iter().find_map(Dock::hovered_app)
+    }
+
+    pub fn needs_frame(&self) -> bool {
+        self.list.iter().any(Dock::needs_frame)
+    }
+
+    pub fn frame(&mut self, cx: &mut Ctx, dt: f32) {
+        self.list.iter_mut().for_each(|d| d.frame(cx, dt));
+    }
+
+    pub fn on_msg(&mut self, cx: &mut Ctx, menu: &mut Menu, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let pinned = Dock::pinned_now(cx);
+        let had_menu = menu.visible && menu.owner_tag == MENU_TAG_DOCK;
+        for i in 0..self.list.len() {
+            let r = self.list[i].on_msg(cx, menu, hwnd, msg, wp, lp);
+            if menu.visible && menu.owner_tag == MENU_TAG_DOCK && !had_menu {
+                self.menu_owner = i;
+            }
+            if r.is_some() {
+                // Pinned apps put in another order on one Dock: the others follow.
+                if self.list.len() > 1 && Dock::pinned_now(cx) != pinned {
+                    for (j, d) in self.list.iter_mut().enumerate() {
+                        if j != i {
+                            d.rebuild(cx);
+                        }
+                    }
+                }
+                return r;
+            }
+        }
+        None
+    }
 }
